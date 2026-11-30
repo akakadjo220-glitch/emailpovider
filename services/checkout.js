@@ -42,6 +42,12 @@ const CHECKOUT_ERRORS = {
     POS_CREDIT_EXHAUSTED: "Crédit guichet épuisé : l'organisateur doit recharger son crédit pour continuer les ventes en espèces.",
     AGENT_NOT_POS: "Ce compte agent n'est pas autorisé à vendre au guichet.",
     AGENT_WRONG_EVENT: "Cet événement n'est pas attribué à votre guichet.",
+    CASH_SALE_NOT_FOUND: 'Vente introuvable.',
+    CASH_SALE_ALREADY_CANCELLED: 'Cette vente est déjà annulée.',
+    CASH_SALE_TOO_OLD: "Plus de 30 minutes après la vente : demandez à l'organisateur de l'annuler.",
+    CASH_SALE_CASH_REMITTED: "Le cash de cette vente a déjà été remis : demandez à l'organisateur de l'annuler.",
+    CASH_SALE_EVENT_STARTED: "L'événement a commencé : la vente ne peut plus être annulée.",
+    CASH_SALE_TICKET_USED: 'Un billet de cette vente a déjà été scanné : annulation impossible.',
 };
 
 function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit, admission, metrics, getAuthenticatedUser }) {
@@ -88,7 +94,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
         const message = String(err?.message || '');
         const code = Object.keys(CHECKOUT_ERRORS).find(k => message.includes(k));
         if (!code) return null;
-        const status = ['SOLD_OUT', 'INSTALLMENT_PENDING', 'POS_CREDIT_EXHAUSTED'].includes(code) ? 409
+        const status = ['SOLD_OUT', 'INSTALLMENT_PENDING', 'POS_CREDIT_EXHAUSTED'].includes(code) || code.startsWith('CASH_SALE_') ? 409
             : ['NOT_EVENT_ORGANIZER', 'AGENT_NOT_POS', 'AGENT_WRONG_EVENT'].includes(code) ? 403 : 400;
         return { status, error: CHECKOUT_ERRORS[code], code };
     }

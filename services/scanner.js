@@ -157,6 +157,16 @@ function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkou
         return res.status(201).json({ success: true, sale: data });
     });
 
+    /** POST /api/agent/sales/:orderId/cancel — l'agent annule sa vente (30 minutes, cash encore en main). */
+    app.post('/api/agent/sales/:orderId/cancel', posSaleLimiter, requireAgent, requirePos, async (req, res) => {
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.orderId)) {
+            return res.status(400).json({ success: false, error: 'Vente invalide.' });
+        }
+        const { data, error } = await supabase.rpc('agent_cancel_cash_sale', { p_agent_id: req.agent.sub, p_order_id: req.params.orderId });
+        if (error) return sendSqlError(res, error, "La vente n'a pas pu être annulée.");
+        return res.json({ success: true, cancellation: data });
+    });
+
     /** POST /api/scanner/scan { code } — code = identifiant du billet ou contenu du QR */
     app.post('/api/scanner/scan', requireAgent, async (req, res) => {
         try {
