@@ -43,6 +43,11 @@ const RULES = [
         message: s => `${s.otp_failed_last_hour} codes de vérification n'ont pas pu être créés ou envoyés dans la dernière heure : inscriptions, mots de passe oubliés et récupérations de billets sont bloqués. Voir les journaux de l'API.`,
     },
     {
+        key: 'didit-credits',
+        test: s => s.didit_no_credits_last_hour >= 1,
+        message: () => "Didit n'a plus de crédits : les organisateurs ne peuvent plus vérifier leur identité (KYC). Rechargez sur business.didit.me.",
+    },
+    {
         key: 'whatsapp-down',
         test: s => s.whatsapp_overdue >= 20 || s.whatsapp_failed_last_hour >= 20,
         message: s => `Les messages WhatsApp ne partent plus : ${s.whatsapp_overdue} en retard, ${s.whatsapp_failed_last_hour} en échec sur la dernière heure.`,
@@ -56,11 +61,15 @@ const list = value => String(value || '').split(',').map(v => v.trim()).filter(B
 // shortcut: compteur par processus ; à déplacer en base si l'API tourne sur plusieurs instances.
 const otpFailures = [];
 const recordOtpFailure = () => { otpFailures.push(Date.now()); };
-function otpFailedLastHour() {
+// Didit qui refuse faute de crédits : même principe (aucune trace en base).
+const diditNoCredits = [];
+const recordDiditNoCredits = () => { diditNoCredits.push(Date.now()); };
+function countLastHour(list) {
     const since = Date.now() - 60 * 60 * 1000;
-    while (otpFailures.length && otpFailures[0] < since) otpFailures.shift();
-    return otpFailures.length;
+    while (list.length && list[0] < since) list.shift();
+    return list.length;
 }
+const otpFailedLastHour = () => countLastHour(otpFailures);
 
 function escapeHtml(value) {
     return String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -78,6 +87,7 @@ function createHealthAlerts({ supabase, env = process.env, now = () => new Date(
         }
         const s = Object.fromEntries(Object.entries(snapshot || {}).map(([k, v]) => [k, Number(v) || 0]));
         s.otp_failed_last_hour = otpFailedLastHour();
+        s.didit_no_credits_last_hour = countLastHour(diditNoCredits);
         const fired = RULES.filter(rule => rule.test(s));
         if (!fired.length) return [];
 
@@ -121,4 +131,4 @@ function createHealthAlerts({ supabase, env = process.env, now = () => new Date(
     };
 }
 
-module.exports = { createHealthAlerts, RULES, recordOtpFailure };
+module.exports = { createHealthAlerts, RULES, recordOtpFailure, recordDiditNoCredits };

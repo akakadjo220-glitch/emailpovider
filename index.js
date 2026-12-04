@@ -4,7 +4,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const { createMailer } = require('./services/mailer');
-const { recordOtpFailure } = require('./services/alerts');
+const { recordOtpFailure, recordDiditNoCredits } = require('./services/alerts');
 const { createClient } = require('@supabase/supabase-js');
 const multer = require('multer');
 const crypto = require('crypto');
@@ -1183,7 +1183,9 @@ app.post('/api/didit/session', async (req, res) => {
         return res.status(200).json({ success: true, url: data.url, session_id: data.session_id });
     } catch (err) {
         console.error('[Didit Session] Server error:', err);
-        return res.status(500).json({ success: false, error: 'Impossible de créer la session de vérification.' });
+        // Crédits Didit épuisés : alerte admin (ALERT_EMAILS / ALERT_WHATSAPP) au prochain passage des alertes.
+        if (/enough credits/i.test(String(err?.message))) recordDiditNoCredits();
+        return res.status(503).json({ success: false, error: 'Impossible de créer la session de vérification.' });
     }
 });
 
