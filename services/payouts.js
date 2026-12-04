@@ -9,7 +9,7 @@
 //  - un échec explicite de Jèko (400/403/404/422) clôt la ligne en « erreur » : la demande reste à payer.
 
 const JEKO_API = 'https://api.jeko.africa/partner_api';
-const KINDS = ['advance', 'organizer_payout', 'ambassador', 'fundraising'];
+const KINDS = ['advance', 'organizer_payout', 'ambassador', 'fundraising', 'refund'];
 
 // Messages admin pour les erreurs documentées par Jèko.
 const JEKO_ERRORS = {
@@ -72,6 +72,18 @@ function registerPayoutRoutes(app, { supabase, getSetting, getAuthenticatedUser,
         return { kind, sourceId, expected: Number.isFinite(expected) ? expected : null };
     }
 
+    // Remboursement : numéro et opérateur qui ont payé, lus chez Jèko (paiement d'origine). Sinon rien.
+    async function payerOf(kind, sourceId) {
+        if (kind !== 'refund') return {};
+        const { data: tx } = await supabase.from('transactions').select('order_id').eq('id', sourceId).maybeSingle();
+        if (!tx?.order_id) return {};
+        const { data: order } = await supabase.from('orders').select('provider, provider_ref').eq('id', tx.order_id).maybeSingle();
+        if (order?.provider !== 'jeko' || !order.provider_ref) return {};
+        const { ok, data } = await jekoFetch(`/payment_requests/${encodeURIComponent(order.provider_ref)}`);
+        if (!ok || data?.status !== 'success') return {};
+        return { p_payer_method: data.paymentMethod || null, p_payer_phone: data.transaction?.counterpartIdentifier || null };
+    }
+
     const cents = fcfa => Math.round(Number(fcfa) * 100);
     const fromCents = c => (c == null ? null : Math.round(Number(c)) / 100);
 
@@ -97,7 +109,7 @@ function registerPayoutRoutes(app, { supabase, getSetting, getAuthenticatedUser,
             if (!admin) return;
             const input = readInput(req.body);
             if (!input) return res.status(400).json({ success: false, error: 'Demande invalide.' });
-            const { data, error } = await supabase.rpc('payout_prepare', { p_admin: admin.id, p_kind: input.kind, p_source_id: input.sourceId, p_expected: null, p_dry_run: true });
+            const { data, error } = await supabase.rpc('payout_prepare', { p_admin: admin.id, p_kind: input.kind, p_source_id: input.sourceId, p_expected: null, p_dry_run: true, ...(await payerOf(input.kind, input.sourceId)) });
             if (error) throw error;
             if (!data?.ok) return res.json({ success: false, error: data?.error || 'Envoi impossible.' });
             let balance = null;
@@ -121,7 +133,7 @@ function registerPayoutRoutes(app, { supabase, getSetting, getAuthenticatedUser,
             const input = readInput(req.body);
             if (!input || input.expected == null) return res.status(400).json({ success: false, error: 'Demande invalide.' });
 
-            const { data: prep, error } = await supabase.rpc('payout_prepare', { p_admin: admin.id, p_kind: input.kind, p_source_id: input.sourceId, p_expected: input.expected, p_dry_run: false });
+            const { data: prep, error } = await supabase.rpc('payout_prepare', { p_admin: admin.id, p_kind: input.kind, p_source_id: input.sourceId, p_expected: input.expected, p_dry_run: false, ...(await payerOf(input.kind, input.sourceId)) });
             if (error) throw error;
             if (!prep?.ok) return res.json({ success: false, error: prep?.error || 'Envoi impossible.' });
             reserved = prep.payout_id;
