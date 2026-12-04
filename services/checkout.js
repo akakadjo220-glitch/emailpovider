@@ -349,7 +349,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                     currency: order.currency,
                     correspondent,
                     payer: { type: 'MSISDN', address: { value: msisdn } },
-                    statementDescription: 'Babipass Ticket',
+                    statementDescription: 'Billet Babipass', // relevé Mobile Money : 4 à 22 caractères, sans accent
                 }),
             });
             if (!ok || !data?.depositId || data.status === 'REJECTED') {
