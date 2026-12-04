@@ -223,20 +223,22 @@ function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkou
     // ─── Transfert de billet ─────────────────────────────────────────────
 
     /**
-     * POST /api/tickets/transfer { ticket_id, recipient_name, recipient_contact, channel: 'email'|'wa' }
-     * Le détenteur du billet (qui en connaît l'identifiant) le cède ; l'ancien
+     * POST /api/tickets/transfer { ticket_id, owner_contact, recipient_name, recipient_contact, channel: 'email'|'wa' }
+     * Le détenteur du billet (sa référence + l'e-mail ou le numéro auquel il est lié) le cède ; l'ancien
      * billet est invalidé et un nouveau est émis au nom du destinataire.
      */
     app.post('/api/tickets/transfer', transferLimiter, async (req, res) => {
         try {
             const ticketId = String(req.body?.ticket_id || '').trim();
             const name = String(req.body?.recipient_name || '').trim().slice(0, 200);
+            const owner = String(req.body?.owner_contact || '').trim().slice(0, 320);
             const channel = req.body?.channel === 'wa' ? 'wa' : 'email';
             const contact = channel === 'wa'
                 ? String(req.body?.recipient_contact || '').replace(/[^\d+]/g, '')
                 : String(req.body?.recipient_contact || '').trim().toLowerCase();
 
             if (!ticketId || !name) return res.status(400).json({ success: false, error: 'Billet et destinataire requis.' });
+            if (!owner) return res.status(400).json({ success: false, error: "Indiquez l'e-mail ou le numéro utilisé à l'achat." });
             if (channel === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact)) {
                 return res.status(400).json({ success: false, error: 'Adresse email invalide.' });
             }
@@ -245,7 +247,7 @@ function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkou
             }
 
             const { data, error } = await supabase.rpc('transfer_ticket', {
-                p_ticket_id: ticketId, p_new_name: name, p_new_contact: contact,
+                p_ticket_id: ticketId, p_owner_contact: owner, p_new_name: name, p_new_contact: contact,
             });
             if (error) throw error;
             if (!data?.success) return res.status(400).json({ success: false, error: data?.error || 'Transfert impossible.' });
@@ -272,7 +274,7 @@ function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkou
                     await enqueueEmail(contact, `🎟️ ${from} un billet : ${eventTitle}`, ticketEmailHtml({
                         greetingName: firstName(name),
                         intro: `${from} un billet à votre nom pour ${eventTitle}.`,
-                        eventTitle, eventDate, location, ticketType, holder: name, ticketRef: newId, qrUrl,
+                        eventTitle, eventDate, location, tickets: [{ ticketType, holder: name, ticketRef: newId, qrUrl }],
                     }));
                 }
             } catch (notifyErr) {

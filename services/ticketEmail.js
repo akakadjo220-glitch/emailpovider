@@ -12,6 +12,21 @@ const row = (label, value) => value ? `
     <td style="padding:6px 0;color:#0f172a;font-size:14px;font-weight:600">${esc(value)}</td>
   </tr>` : '';
 
+// Au-delà, l'e-mail renvoie vers « Mes billets » (un e-mail de 50 QR serait trop lourd).
+const MAX_QR_PER_EMAIL = 10;
+
+const qrBlock = (t, i, total) => `
+   <tr><td align="center" style="padding:24px 28px 8px${i > 0 ? ';border-top:1px dashed #e2e8f0' : ''}">
+     ${total > 1 ? `<p style="margin:0 0 10px;font-size:14px;font-weight:800;color:#ea580c;text-align:center">Billet ${i + 1} sur ${total}</p>` : ''}
+     <table role="presentation" cellpadding="0" cellspacing="0" align="center" style="margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px">
+       <tr><td align="center" style="padding:16px">
+         <img src="${esc(t.qrUrl)}" width="240" height="240" alt="QR code du billet" style="display:block;width:240px;height:240px;border:0;margin:0 auto">
+       </td></tr>
+     </table>
+     <p style="margin:10px 0 0;font-size:14px;color:#0f172a;font-weight:700;text-align:center">${esc([t.ticketType, t.holder].filter(Boolean).join(' · '))}</p>
+     <p style="margin:4px 0 0;font-family:'Courier New',monospace;font-size:12px;color:#64748b;text-align:center">Réf. ${esc(t.ticketRef)}</p>
+   </td></tr>`;
+
 /**
  * @param {object} p
  * @param {string} p.greetingName  prénom affiché après « Bonjour »
@@ -19,15 +34,13 @@ const row = (label, value) => value ? `
  * @param {string} p.eventTitle
  * @param {string} p.eventDate     date déjà formatée
  * @param {string} [p.location]
- * @param {string} [p.ticketType]
- * @param {string} [p.holder]      titulaire du billet
- * @param {string} [p.position]    ex. « 2 sur 3 »
- * @param {string} p.ticketRef
- * @param {string} p.qrUrl
+ * @param {{ticketType?: string, holder?: string, ticketRef: string, qrUrl: string}[]} p.tickets
  */
 function ticketEmailHtml(p) {
+    const total = p.tickets.length;
+    const shown = p.tickets.slice(0, MAX_QR_PER_EMAIL);
     return `<!DOCTYPE html>
-<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Votre billet Babipass</title></head>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vos billets Babipass</title></head>
 <body style="margin:0;padding:0;background:#f1f5f9">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9;padding:24px 12px">
  <tr><td align="center">
@@ -45,21 +58,13 @@ function ticketEmailHtml(p) {
        <tr><td colspan="2" style="padding:0 0 8px;font-size:18px;font-weight:800;color:#0f172a">${esc(p.eventTitle)}</td></tr>
        ${row('Date', p.eventDate)}
        ${row('Lieu', p.location)}
-       ${row('Catégorie', p.ticketType)}
-       ${row('Titulaire', p.holder)}
-       ${row('Billet', p.position)}
+       ${row('Billets', total > 1 ? `${total} billets` : '')}
      </table>
    </td></tr>
-   <tr><td align="center" style="padding:24px 28px 8px">
-     <table role="presentation" cellpadding="0" cellspacing="0" align="center" style="margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px">
-       <tr><td align="center" style="padding:16px">
-         <img src="${esc(p.qrUrl)}" width="240" height="240" alt="QR code du billet" style="display:block;width:240px;height:240px;border:0;margin:0 auto">
-       </td></tr>
-     </table>
-     <p style="margin:10px 0 0;font-family:'Courier New',monospace;font-size:12px;color:#64748b;text-align:center">Réf. ${esc(p.ticketRef)}</p>
-   </td></tr>
-   <tr><td align="center" style="padding:8px 28px 4px">
-     <p style="margin:0;font-size:14px;color:#334155;text-align:center">Présentez ce QR code à l'entrée, sur votre téléphone ou imprimé.<br>Il n'est valable qu'une seule fois : ne le partagez pas.</p>
+   ${shown.map((t, i) => qrBlock(t, i, total)).join('')}
+   ${total > shown.length ? `<tr><td align="center" style="padding:16px 28px 0"><p style="margin:0;font-size:14px;color:#0f172a;font-weight:700;text-align:center">+ ${total - shown.length} autre(s) billet(s) à retrouver dans « Mes billets ».</p></td></tr>` : ''}
+   <tr><td align="center" style="padding:16px 28px 4px">
+     <p style="margin:0;font-size:14px;color:#334155;text-align:center">Présentez ${total > 1 ? 'chaque QR code' : 'ce QR code'} à l'entrée, sur votre téléphone ou imprimé.<br>Un QR n'est valable qu'une seule fois : ne le partagez pas.</p>
    </td></tr>
    <tr><td align="center" style="padding:20px 28px 28px">
      <a href="${SITE_URL}/tickets" style="display:inline-block;background:#ea580c;color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;padding:13px 26px;border-radius:10px">Voir mes billets</a>

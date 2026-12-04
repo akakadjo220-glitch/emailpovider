@@ -546,41 +546,42 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
             const location = [event.location, event.city].filter(Boolean).join(', ');
             const typeNames = Object.fromEntries((order.items || []).map(i => [i.ticket_type_id, i.name]));
             const buyerFirst = firstName(order.buyer_name);
-            const position = i => (tickets.length > 1 ? `${i + 1} sur ${tickets.length}` : '');
-
             if (order.contact_method === 'email' && order.buyer_email) {
-                // Modèle enregistré par l'admin s'il existe, sinon le gabarit Babipass.
+                const ticketVars = tickets.map(ticket => ({
+                    eventTitle: event.title,
+                    ticketType: typeNames[ticket.ticket_type] || 'Standard',
+                    eventDate,
+                    location,
+                    buyerName: buyerFirst,
+                    holderName: ticket.guest_name || order.buyer_name || '',
+                    ticketRef: ticket.id,
+                    qrUrl: `${PUBLIC_API_URL}/api/public/qr?s=480&d=${encodeURIComponent(ticket.qr_code)}`,
+                    jwsData: ticket.qr_code,
+                }));
+                // Modèle enregistré par l'admin s'il existe (un billet par e-mail), sinon un seul e-mail Babipass pour toute la commande.
                 const templates = await getSetting('email_templates');
                 const template = Array.isArray(templates)
                     ? templates.find(t => t.id === 'ticket_purchase' && t.is_active !== false)
                     : null;
-                for (const [i, ticket] of tickets.entries()) {
-                    const qrUrl = `${PUBLIC_API_URL}/api/public/qr?s=480&d=${encodeURIComponent(ticket.qr_code)}`;
-                    const vars = {
-                        eventTitle: event.title,
-                        ticketType: typeNames[ticket.ticket_type] || 'Standard',
-                        eventDate,
-                        location,
-                        buyerName: buyerFirst,
-                        holderName: ticket.guest_name || order.buyer_name || '',
-                        ticketRef: ticket.id,
-                        qrUrl,
-                        jwsData: ticket.qr_code,
-                    };
-                    const suffix = tickets.length > 1 ? ` (${i + 1}/${tickets.length})` : '';
-                    let subject = (template?.defaultSubject || template?.subject || `🎟️ Votre billet pour ${event.title}`) + suffix;
-                    let html = template?.defaultHtml || template?.body || ticketEmailHtml({
-                        greetingName: buyerFirst,
-                        intro: `Merci pour votre achat ! Voici votre billet pour ${event.title}.`,
-                        eventTitle: event.title, eventDate, location, ticketType: vars.ticketType,
-                        holder: vars.holderName, position: position(i), ticketRef: ticket.id, qrUrl,
-                    });
-                    for (const [key, value] of Object.entries(vars)) {
-                        const safe = String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-                        html = html.split(`{{${key}}}`).join(key === 'qrUrl' ? value : safe);
-                        subject = subject.split(`{{${key}}}`).join(String(value));
+                if (template) {
+                    for (const [i, vars] of ticketVars.entries()) {
+                        let subject = (template.defaultSubject || template.subject || `🎟️ Votre billet pour ${event.title}`) + (tickets.length > 1 ? ` (${i + 1}/${tickets.length})` : '');
+                        let html = template.defaultHtml || template.body || '';
+                        for (const [key, value] of Object.entries(vars)) {
+                            const safe = String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+                            html = html.split(`{{${key}}}`).join(key === 'qrUrl' ? value : safe);
+                            subject = subject.split(`{{${key}}}`).join(String(value));
+                        }
+                        await enqueueEmail(order.buyer_email, subject, html);
                     }
-                    await enqueueEmail(order.buyer_email, subject, html);
+                } else if (ticketVars.length) {
+                    const many = tickets.length > 1;
+                    await enqueueEmail(order.buyer_email, many ? `🎟️ Vos ${tickets.length} billets pour ${event.title}` : `🎟️ Votre billet pour ${event.title}`, ticketEmailHtml({
+                        greetingName: buyerFirst,
+                        intro: many ? `Merci pour votre achat ! Voici vos ${tickets.length} billets pour ${event.title}.` : `Merci pour votre achat ! Voici votre billet pour ${event.title}.`,
+                        eventTitle: event.title, eventDate, location,
+                        tickets: ticketVars.map(v => ({ ticketType: v.ticketType, holder: v.holderName, ticketRef: v.ticketRef, qrUrl: v.qrUrl })),
+                    }));
                 }
             }
 
