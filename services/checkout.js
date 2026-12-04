@@ -87,6 +87,19 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
         return `${PUBLIC_API_URL}/api/webhooks/payments/${provider}/${orderId}?t=${callbackToken(orderId)}`;
     }
 
+    // Position de l'acheteur : ville approximative (IP) et commune choisie (id du référentiel communes).
+    // On ne garde que ces champs, bornés : le corps de la requête vient du navigateur.
+    function cleanBuyerLocation(loc) {
+        if (!loc || typeof loc !== 'object') return null;
+        const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+        const str = v => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 80) : null);
+        const out = { lat: num(loc.lat), lng: num(loc.lng), city: str(loc.city), country: str(loc.country) };
+        if (Number.isInteger(loc.commune_id) && loc.commune_id > 0 && loc.commune_id < 32768) out.commune_id = loc.commune_id;
+        return out.lat === null && !out.city && !out.commune_id ? null : out;
+    }
+    console.assert(cleanBuyerLocation({ lat: 5.3, lng: -4, city: 'Abidjan', commune_id: 6, x: 'y'.repeat(9e3) }).commune_id === 6
+        && cleanBuyerLocation({ commune_id: '6' }) === null && cleanBuyerLocation('a') === null, 'cleanBuyerLocation');
+
     function isUuid(value) {
         return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value || ''));
     }
@@ -749,7 +762,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                     p_provider: provider,
                     p_buyer: { name: String(buyer.name || '').slice(0, 200) || null, email, phone, contact_method: contactMethod },
                     p_referral_code: referral_code ? String(referral_code).slice(0, 64) : null,
-                    p_buyer_location: buyer_location && typeof buyer_location === 'object' ? buyer_location : null,
+                    p_buyer_location: cleanBuyerLocation(buyer_location),
                     p_ttl_minutes: ORDER_TTL_MINUTES,
                     p_credit_code: creditCode,
                 });
@@ -983,6 +996,32 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
         } catch (err) {
             console.error('[Checkout] Lecture de commande échouée:', err);
             return res.status(500).json({ success: false, error: 'Erreur de vérification du paiement.' });
+        }
+    });
+
+    /**
+     * POST /api/checkout/orders/:id/commune  { token, commune_id }
+     * Commune indiquée après le paiement (page « paiement réussi ») : sert à la carte des acheteurs.
+     */
+    app.post('/api/checkout/orders/:id/commune', checkoutLimiter, async (req, res) => {
+        try {
+            const communeId = req.body?.commune_id;
+            if (!isUuid(req.params.id) || !Number.isInteger(communeId) || communeId <= 0 || communeId >= 32768) {
+                return res.status(400).json({ success: false, error: 'Commune invalide.' });
+            }
+            const order = await getOrder(req.params.id);
+            if (!order || !safeEqual(order.public_token, req.body?.token)) {
+                return res.status(404).json({ success: false, error: 'Commande introuvable.' });
+            }
+            const { error } = await supabase.rpc('set_order_commune', { p_order_id: order.id, p_commune_id: communeId });
+            if (error) {
+                if (String(error.message).includes('COMMUNE_UNKNOWN')) return res.status(400).json({ success: false, error: 'Commune invalide.' });
+                throw error;
+            }
+            return res.json({ success: true });
+        } catch (err) {
+            console.error('[Checkout] Commune non enregistrée:', err.message);
+            return res.status(500).json({ success: false, error: 'Commune non enregistrée.' });
         }
     });
 
