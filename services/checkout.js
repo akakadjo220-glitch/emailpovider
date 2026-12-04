@@ -10,6 +10,7 @@
 // navigateur. Les webhooks ne font que déclencher cette vérification.
 // ═══════════════════════════════════════════════════════════════════════════
 const crypto = require('crypto');
+const { ticketEmailHtml, firstName } = require('./ticketEmail');
 
 // Faux opérateur pour les tests de charge : paiement « confirmé » sans argent.
 // N'activer QUE sur un environnement de test (ALLOW_TEST_PAYMENTS=true).
@@ -541,26 +542,39 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
             const { data: event } = await supabase
                 .from('events').select('title, date, location, city').eq('id', order.event_id).maybeSingle();
             if (!event || order.payment_mode !== 'full') return;
-            const eventDate = new Date(event.date).toLocaleString('fr-FR', { timeZone: 'Africa/Abidjan' });
+            const eventDate = new Date(event.date).toLocaleString('fr-FR', { timeZone: 'Africa/Abidjan', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+            const location = [event.location, event.city].filter(Boolean).join(', ');
             const typeNames = Object.fromEntries((order.items || []).map(i => [i.ticket_type_id, i.name]));
+            const buyerFirst = firstName(order.buyer_name);
+            const position = i => (tickets.length > 1 ? `${i + 1} sur ${tickets.length}` : '');
 
             if (order.contact_method === 'email' && order.buyer_email) {
+                // Modèle enregistré par l'admin s'il existe, sinon le gabarit Babipass.
                 const templates = await getSetting('email_templates');
                 const template = Array.isArray(templates)
                     ? templates.find(t => t.id === 'ticket_purchase' && t.is_active !== false)
                     : null;
-                for (const ticket of tickets) {
-                    const qrUrl = `${PUBLIC_API_URL}/api/public/qr?s=300&d=${encodeURIComponent(ticket.qr_code)}`;
+                for (const [i, ticket] of tickets.entries()) {
+                    const qrUrl = `${PUBLIC_API_URL}/api/public/qr?s=480&d=${encodeURIComponent(ticket.qr_code)}`;
                     const vars = {
                         eventTitle: event.title,
                         ticketType: typeNames[ticket.ticket_type] || 'Standard',
                         eventDate,
+                        location,
+                        buyerName: buyerFirst,
+                        holderName: ticket.guest_name || order.buyer_name || '',
+                        ticketRef: ticket.id,
                         qrUrl,
                         jwsData: ticket.qr_code,
                     };
-                    let subject = template?.defaultSubject || template?.subject || `🎟️ Votre billet pour ${event.title}`;
-                    let html = template?.defaultHtml || template?.body
-                        || `<p>Merci pour votre achat !</p><p><strong>${'{{eventTitle}}'}</strong> — ${'{{eventDate}}'}</p><p><img src="${'{{qrUrl}}'}" alt="QR"/></p><p>Billet : ${'{{jwsData}}'}</p>`;
+                    const suffix = tickets.length > 1 ? ` (${i + 1}/${tickets.length})` : '';
+                    let subject = (template?.defaultSubject || template?.subject || `🎟️ Votre billet pour ${event.title}`) + suffix;
+                    let html = template?.defaultHtml || template?.body || ticketEmailHtml({
+                        greetingName: buyerFirst,
+                        intro: `Merci pour votre achat ! Voici votre billet pour ${event.title}.`,
+                        eventTitle: event.title, eventDate, location, ticketType: vars.ticketType,
+                        holder: vars.holderName, position: position(i), ticketRef: ticket.id, qrUrl,
+                    });
                     for (const [key, value] of Object.entries(vars)) {
                         const safe = String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
                         html = html.split(`{{${key}}}`).join(key === 'qrUrl' ? value : safe);
@@ -571,10 +585,10 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
             }
 
             if (order.contact_method === 'wa' && order.buyer_phone) {
-                const rows = tickets.map(ticket => ({
+                const rows = tickets.map((ticket, i) => ({
                     phone: order.buyer_phone,
-                    message: `🎉 Félicitations pour votre achat !\n\nVoici votre billet pour l'événement *${event.title}*.\nDate: ${eventDate}\nLieu: ${event.location || ''}, ${event.city || ''}\nRéférence: ${ticket.id}\n\nPrésentez ce QR Code à l'entrée. À très vite !`,
-                    media_url: `${PUBLIC_API_URL}/api/public/qr?s=250&d=${encodeURIComponent(ticket.qr_code)}`,
+                    message: `🎉 Merci ${buyerFirst} pour votre achat !\n\n🎟️ *${event.title}*${tickets.length > 1 ? ` · billet ${i + 1}/${tickets.length}` : ''}\n📅 ${eventDate}\n📍 ${location}\n🏷️ ${typeNames[ticket.ticket_type] || 'Standard'}${ticket.guest_name ? `\n👤 ${ticket.guest_name}` : ''}\nRéf. ${ticket.id}\n\nPrésentez ce QR code à l'entrée. Tous vos billets : https://babipass.com/tickets\n\n_Babipass_`,
+                    media_url: `${PUBLIC_API_URL}/api/public/qr?s=480&d=${encodeURIComponent(ticket.qr_code)}`,
                 }));
                 const { error } = await supabase.from('whatsapp_queue').insert(rows);
                 if (error) throw error;

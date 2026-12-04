@@ -8,6 +8,7 @@
 // valide le billet de façon atomique (pas de double entrée).
 // ═══════════════════════════════════════════════════════════════════════════
 const crypto = require('crypto');
+const { ticketEmailHtml, firstName } = require('./ticketEmail');
 
 const AGENT_TOKEN_TTL_S = 12 * 60 * 60;
 const MAX_SYNC_BATCH = 500;
@@ -250,21 +251,29 @@ function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkou
             if (!data?.success) return res.status(400).json({ success: false, error: data?.error || 'Transfert impossible.' });
 
             const newId = data.new_ticket_id;
-            const { data: event } = await supabase.from('events').select('title').eq('id', data.event_id).maybeSingle();
+            const typeId = /^[0-9a-f-]{36}$/i.test(data.ticket_type || '') ? data.ticket_type : null;
+            const [{ data: event }, { data: type }] = await Promise.all([
+                supabase.from('events').select('title, date, location, city').eq('id', data.event_id).maybeSingle(),
+                typeId ? supabase.from('ticket_types').select('name').eq('id', typeId).maybeSingle() : Promise.resolve({ data: null }),
+            ]);
             const eventTitle = event?.title || 'votre événement';
-            const qrUrl = `${(process.env.PUBLIC_API_URL || '').replace(/\/$/, '')}/api/public/qr?s=300&d=${encodeURIComponent(newId)}`;
-            const message = `🎟️ *NOUVEAU BILLET* 🎟️\n\nBonjour ${name} !\nUn billet vous a été transféré pour *${eventTitle}*.\nRéférence : ${newId}\n\nPrésentez ce QR Code à l'entrée.`;
+            const eventDate = event?.date ? new Date(event.date).toLocaleString('fr-FR', { timeZone: 'Africa/Abidjan', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+            const location = [event?.location, event?.city].filter(Boolean).join(', ');
+            const ticketType = type?.name || (typeId ? 'Standard' : data.ticket_type) || 'Standard';
+            const from = data.from_name ? `${data.from_name} vous a transféré` : 'Vous avez reçu';
+            const qrUrl = `${(process.env.PUBLIC_API_URL || '').replace(/\/$/, '')}/api/public/qr?s=480&d=${encodeURIComponent(newId)}`;
+            const message = `🎟️ *Nouveau billet Babipass*\n\nBonjour ${firstName(name)} !\n${from} un billet à votre nom :\n\n*${eventTitle}*\n📅 ${eventDate}\n📍 ${location}\n🏷️ ${ticketType}\n👤 ${name}\nRéf. ${newId}\n\nPrésentez ce QR code à l'entrée.\nTous vos billets : https://babipass.com/tickets\n\n_Babipass_`;
 
             try {
                 if (channel === 'wa') {
                     const { error: waError } = await supabase.from('whatsapp_queue').insert([{ phone: contact, message, media_url: qrUrl }]);
                     if (waError) throw waError;
                 } else {
-                    const safe = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-                    await enqueueEmail(contact, `🎟️ Un billet vous a été transféré : ${eventTitle}`,
-                        `<p>Bonjour ${safe(name)},</p><p>Un billet vous a été transféré pour <strong>${safe(eventTitle)}</strong>.</p>`
-                        + `<p><img src="${qrUrl}" alt="QR Code" width="300" height="300"/></p><p>Référence : ${safe(newId)}</p>`
-                        + `<p>Présentez ce QR Code à l'entrée.</p>`);
+                    await enqueueEmail(contact, `🎟️ ${from} un billet : ${eventTitle}`, ticketEmailHtml({
+                        greetingName: firstName(name),
+                        intro: `${from} un billet à votre nom pour ${eventTitle}.`,
+                        eventTitle, eventDate, location, ticketType, holder: name, ticketRef: newId, qrUrl,
+                    }));
                 }
             } catch (notifyErr) {
                 console.error('[Transfer] Notification échouée:', notifyErr.message);

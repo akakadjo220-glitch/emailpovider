@@ -117,7 +117,7 @@ app.use(['/api/auth/', '/api/tickets/recover/'], authLimiter);
 
 // ─── Health ────────────────────────────────────────────────────────────────
 app.get('/health', (req, res) => {
-    res.status(200).json({ status: 'ok', service: 'AfriTix Payment & SMTP Relay', version: '2.0.0' });
+    res.status(200).json({ status: 'ok', service: 'Babipass API', version: '2.0.0' });
 });
 
 // ─── Erreurs JavaScript des navigateurs ────────────────────────────────────
@@ -273,7 +273,8 @@ app.get('/api/public/qr', async (req, res) => {
     if (!/^[A-Za-z0-9._~-]{1,300}$/.test(data)) return res.status(400).end();
     const width = Math.min(Math.max(Number(req.query.s) || 300, 100), 600);
     try {
-        const png = await QRCode.toBuffer(data, { width, margin: 1 });
+        // Marge blanche de 4 modules : QR centré dans l'image (WhatsApp, e-mail) et lisible par tous les scanners.
+        const png = await QRCode.toBuffer(data, { width, margin: 4 });
         res.set({ 'Cache-Control': 'public, max-age=31536000, immutable', 'Cross-Origin-Resource-Policy': 'cross-origin' });
         return res.type('png').send(png);
     } catch (err) {
@@ -880,7 +881,7 @@ app.post('/api/tickets/recover/request', async (req, res) => {
         if (!contact) return res.status(400).json({ success: false, error: 'Contact requis.' });
 
         const { tickets, credits } = await walletContents(contact);
-        const count = tickets.filter(t => t.status !== 'cancelled').length;
+        const count = tickets.filter(t => t.status !== 'cancelled' && t.status !== 'transferred').length;
         if (count > 0 || credits.length > 0) {
             const code = await createOtp(contact, 'tickets');
             await sendOtp({
