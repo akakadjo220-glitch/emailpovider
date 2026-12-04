@@ -51,7 +51,7 @@ const CHECKOUT_ERRORS = {
     CASH_SALE_TICKET_USED: 'Un billet de cette vente a déjà été scanné : annulation impossible.',
 };
 
-function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit, admission, metrics, getAuthenticatedUser }) {
+function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit, admission, metrics, getAuthenticatedUser, onJekoTransfer }) {
     if (TEST_PAYMENTS_ENABLED) {
         console.warn('🚨🚨 ALLOW_TEST_PAYMENTS=true : le faux opérateur « loadtest » émet des billets SANS paiement. Ne JAMAIS activer en production. 🚨🚨');
     }
@@ -1096,7 +1096,10 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
             const expected = crypto.createHmac('sha256', config.webhookSecret).update(req.rawBody).digest('hex');
             if (!safeEqual(String(signature).toLowerCase(), expected)) return res.status(401).end();
 
-            if (req.headers['jeko-event'] === 'TRANSACTION_COMPLETED') {
+            if (req.headers['jeko-event'] === 'TRANSACTION_COMPLETED' && req.body?.transactionType === 'transfer') {
+                // Envoi d'argent (payout) : traité par services/payouts.js.
+                if (onJekoTransfer) await onJekoTransfer(req.body?.transactionDetails || {});
+            } else if (req.headers['jeko-event'] === 'TRANSACTION_COMPLETED') {
                 const details = req.body?.transactionDetails || {};
                 let order = isUuid(details.reference) ? await getOrder(details.reference) : null;
                 if (!order && details.id) {

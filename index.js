@@ -1016,7 +1016,10 @@ app.post('/api/auth/ambassador-otp', async (req, res) => {
 const { registerCheckoutRoutes } = require('./services/checkout');
 const { createAdmission } = require('./services/admission');
 const admission = createAdmission(supabase, metrics);
-const checkout = registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit: sharedRateLimit, admission, metrics, getAuthenticatedUser });
+// Envois d'argent par Jèko (admin) : avances, reversements, retraits ambassadeurs et collectes.
+const { registerPayoutRoutes } = require('./services/payouts');
+const payouts = registerPayoutRoutes(app, { supabase, getSetting, getAuthenticatedUser, rateLimit: sharedRateLimit });
+const checkout = registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit: sharedRateLimit, admission, metrics, getAuthenticatedUser, onJekoTransfer: payouts.handleTransferWebhook });
 
 // Agents (connexion par jeton signé), scanner et transfert de billet.
 const { registerScannerRoutes } = require('./services/scanner');
