@@ -18,7 +18,7 @@ const MAX_PAGE_SIZE = 50;
 // Page d'un événement : un événement annulé reste visible (bandeau « annulé », achat impossible : create_order exige « published »).
 const PUBLIC_STATUSES = ['published', 'completed', 'cancelled'];
 // Tout l'événement sauf les taux négociés et le contexte IA de l'organisateur (même liste que le site, constants.ts).
-const PUBLIC_EVENT_COLUMNS = 'id, created_at, organizer_id, organizer_name, title, description, date, end_date, location, city, country, coordinates, price, currency, image, gallery, category, sold, capacity, program, status, video, practical_infos, support_phone, views, video_url, slug, cancellation_status, cancellation_reason, ambassador_enabled, ambassador_commission_type, ambassador_commission_value, sales_close_before_minutes, installments_enabled, thanks_email_sent, average_rating, total_reviews, sport_type, home_team, away_team, competition, tournament_id, home_score, away_score, match_status, archived_at';
+const PUBLIC_EVENT_COLUMNS = 'id, created_at, organizer_id, organizer_name, title, description, date, end_date, location, city, country, coordinates, price, currency, image, banner_image, gallery, category, sold, capacity, program, status, video, practical_infos, support_phone, views, video_url, slug, cancellation_status, cancellation_reason, ambassador_enabled, ambassador_commission_type, ambassador_commission_value, sales_close_before_minutes, installments_enabled, thanks_email_sent, average_rating, total_reviews, sport_type, home_team, away_team, competition, tournament_id, home_score, away_score, match_status, archived_at';
 
 function createMicroCache() {
     const entries = new Map();
