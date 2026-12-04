@@ -743,8 +743,68 @@ app.post('/api/auth/otp/verify', async (req, res) => {
         const ok = await verifyOtp(identifier, purpose, req.body.code, { consume: true });
         if (!ok) return res.status(400).json({ success: false, error: 'Code incorrect ou expiré.' });
         // Ambassadeur : adresse vérifiée → e-mail de bienvenue (un échec d'envoi ne bloque pas l'inscription).
-        if (purpose === 'ambassador') {
-            const firstName = escapeHtml(String(req.body.name || '').trim().split(' ')[0] || 'Ambassadeur');
+        if (purpose === 'ambassador') sendAmbassadorWelcome(identifier, req.body.name);
+        return res.status(200).json({ success: true });
+    } catch (err) {
+        console.error('[OTP verify] Error:', err);
+        return res.status(500).json({ success: false, error: 'Erreur de vérification.' });
+    }
+});
+
+/**
+ * POST /api/auth/signup { email, code, password, role: 'ORGANIZER'|'AMBASSADOR', name?, phone? }
+ * Le code à 6 chiffres prouve l'adresse : le compte est créé (ou, s'il était resté « non confirmé »,
+ * confirmé) avec la clé admin, puis le profil est créé. Le navigateur se connecte ensuite.
+ * Supabase exige la confirmation de l'e-mail : un compte créé par le navigateur restait bloqué.
+ */
+app.post('/api/auth/signup', async (req, res) => {
+    try {
+        const email = normalizeIdentifier(req.body.email);
+        const role = req.body.role === 'AMBASSADOR' ? 'AMBASSADOR' : 'ORGANIZER';
+        const purpose = role === 'AMBASSADOR' ? 'ambassador' : 'signup';
+        const password = String(req.body.password || '');
+        const name = String(req.body.name || '').trim().slice(0, 120);
+        const phone = String(req.body.phone || '').replace(/[^\d+]/g, '').slice(0, 20);
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 6 || password.length > 72) {
+            return res.status(400).json({ success: false, error: 'Adresse ou mot de passe invalide (6 caractères minimum).' });
+        }
+        if (!(await verifyOtp(email, purpose, req.body.code, { consume: true }))) {
+            return res.status(400).json({ success: false, error: 'Code incorrect ou expiré.' });
+        }
+
+        const { data: rows, error: findErr } = await supabase.rpc('auth_user_by_email', { p_email: email });
+        if (findErr) throw findErr;
+        const existing = rows?.[0];
+        if (existing?.confirmed) {
+            return res.status(409).json({ success: false, error: 'Un compte existe déjà avec cette adresse : connectez-vous.' });
+        }
+        let userId;
+        if (existing) {
+            const { error } = await supabase.auth.admin.updateUserById(existing.id, { password, email_confirm: true, user_metadata: { role, name } });
+            if (error) throw error;
+            userId = existing.id;
+        } else {
+            const { data, error } = await supabase.auth.admin.createUser({ email, password, email_confirm: true, user_metadata: { role, name } });
+            if (error) throw error;
+            userId = data.user.id;
+        }
+
+        const profile = { id: userId, email, role, name: name || email.split('@')[0], phone: phone || null };
+        if (role === 'ORGANIZER') profile.status = 'pending'; // l'organisateur doit être approuvé
+        const { error: profileErr } = await supabase.from('profiles').upsert([profile], { onConflict: 'id' });
+        if (profileErr) throw profileErr;
+
+        if (role === 'AMBASSADOR') sendAmbassadorWelcome(email, name);
+        return res.json({ success: true });
+    } catch (err) {
+        console.error('[Signup] Error:', err.message);
+        return res.status(500).json({ success: false, error: "Inscription impossible pour le moment. Réessayez." });
+    }
+});
+
+function sendAmbassadorWelcome(identifier, rawName) {
+    try {
+            const firstName = escapeHtml(String(rawName || '').trim().split(' ')[0] || 'Ambassadeur');
             enqueueEmail(identifier, '🎁 Bienvenue dans le programme Ambassadeur Babipass',
                 `<div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0f172a">
                   <div style="background:linear-gradient(135deg,#7c3aed,#4f46e5);color:#fff;border-radius:16px 16px 0 0;padding:20px 24px;font-weight:800;font-size:18px">🎁 Babipass Ambassadeur</div>
@@ -760,13 +820,10 @@ app.post('/api/auth/otp/verify', async (req, res) => {
                     <p style="margin:24px 0 0"><a href="https://babipass.com/ambassador" style="background:#4f46e5;color:#fff;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:10px;display:inline-block">Mon espace ambassadeur</a></p>
                   </div>
                 </div>`).catch(err => console.error('[Ambassadeur] Bienvenue non envoyée:', err.message));
-        }
-        return res.status(200).json({ success: true });
     } catch (err) {
-        console.error('[OTP verify] Error:', err);
-        return res.status(500).json({ success: false, error: 'Erreur de vérification.' });
+        console.error('[Ambassadeur] Bienvenue non envoyée:', err.message);
     }
-});
+}
 
 // ─── Recherche de compte (la table profiles n'est plus lisible publiquement) ──
 // Comptes « mode téléphone » : e-mail technique +<indicatif><numéro>@organizer.babipass.local (OrganizerLogin).
