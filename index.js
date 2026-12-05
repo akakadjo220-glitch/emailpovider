@@ -765,8 +765,12 @@ app.post('/api/auth/signup', async (req, res) => {
         const password = String(req.body.password || '');
         const name = String(req.body.name || '').trim().slice(0, 120);
         const phone = String(req.body.phone || '').replace(/[^\d+]/g, '').slice(0, 20);
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 6 || password.length > 72) {
-            return res.status(400).json({ success: false, error: 'Adresse ou mot de passe invalide (6 caractères minimum).' });
+        // Vraie adresse e-mail obligatoire (plus de compte « téléphone ») ; le numéro sert à contacter l'organisateur.
+        if (!isDeliverableEmail(email) || password.length < 6 || password.length > 72) {
+            return res.status(400).json({ success: false, error: 'Adresse e-mail ou mot de passe invalide (6 caractères minimum).' });
+        }
+        if (role === 'ORGANIZER' && phone.replace(/\D/g, '').length < 8) {
+            return res.status(400).json({ success: false, error: 'Indiquez un numéro de téléphone pour être contacté.' });
         }
         if (!(await verifyOtp(email, purpose, req.body.code, { consume: true }))) {
             return res.status(400).json({ success: false, error: 'Code incorrect ou expiré.' });
