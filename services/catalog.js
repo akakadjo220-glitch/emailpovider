@@ -51,6 +51,30 @@ function sanitizeSearch(value) {
     return String(value || '').replace(/[,()*%\\_:"']/g, ' ').trim().slice(0, 60);
 }
 
+// Suggestions : même catégorie (4), ville de l'acheteur (3), même ville que l'événement (2),
+// même organisateur (1) ; à égalité, la date la plus proche (la liste arrive triée par date).
+function rankSimilar(base, events, near = '') {
+    const same = (a, b) => !!a && !!b && String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+    return events
+        .map((e, i) => ({ e, i, score: (same(e.category, base.category) ? 4 : 0) + (same(e.city, near) ? 3 : 0)
+            + (same(e.city, base.city) ? 2 : 0) + (e.organizer_id && e.organizer_id === base.organizer_id ? 1 : 0) }))
+        .sort((a, b) => b.score - a.score || a.i - b.i)
+        .slice(0, 4)
+        .map(x => x.e);
+}
+
+{
+    const base = { category: 'Concert', city: 'Abidjan', organizer_id: 'o1' };
+    const r = rankSimilar(base, [
+        { id: 'a', category: 'Sport', city: 'Bouaké' },
+        { id: 'b', category: 'Concert', city: 'Bouaké' },
+        { id: 'c', category: 'Sport', city: 'Abidjan', organizer_id: 'o1' },
+        { id: 'd', category: 'concert', city: 'abidjan' },
+        { id: 'e', category: 'Sport', city: 'Yamoussoukro' },
+    ], 'Yamoussoukro');
+    console.assert(r.map(x => x.id).join() === 'd,b,c,e', 'rankSimilar', r.map(x => x.id));
+}
+
 function setPublicCache(res, sMaxAge, swr) {
     res.set('Cache-Control', `public, max-age=${Math.min(sMaxAge, 30)}, s-maxage=${sMaxAge}, stale-while-revalidate=${swr}`);
 }
@@ -167,6 +191,40 @@ function registerCatalogRoutes(app, { supabase }) {
         } catch (err) {
             console.error('[Catalog] Événement échoué:', err.message);
             return res.status(500).json({ success: false, error: 'Événement indisponible.' });
+        }
+    });
+
+    /**
+     * GET /api/public/events/:id/similar?near=Ville — jusqu'à 4 événements à venir et en vente
+     * du même pays, classés par règles simples (rankSimilar). « near » : ville de la commune
+     * choisie par l'acheteur, gardée sur son téléphone (rien n'est enregistré ici).
+     */
+    app.get('/api/public/events/:id/similar', async (req, res) => {
+        try {
+            const id = String(req.params.id || '');
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+                return res.status(400).json({ success: false, error: 'Événement invalide.' });
+            }
+            const near = String(req.query.near || '').slice(0, 80);
+            const events = await cache.get(`similar:${id}|${near}`, LIST_TTL_MS, async () => {
+                const { data: base, error: e1 } = await supabase.from('events')
+                    .select('id, category, city, country, organizer_id').eq('id', id).maybeSingle();
+                if (e1) throw e1;
+                if (!base) return [];
+                let query = supabase.from('events')
+                    .select('id, slug, title, date, image, price, currency, category, city, country, organizer_id, ticket_types(price)')
+                    .eq('status', 'published').neq('id', id).gt('date', new Date().toISOString())
+                    .order('date', { ascending: true }).limit(60);
+                if (base.country) query = query.eq('country', base.country);
+                const { data, error } = await query;
+                if (error) throw error;
+                return rankSimilar(base, data || [], near).map(({ organizer_id, ...e }) => e);
+            });
+            setPublicCache(res, 300, 600);
+            return res.json({ success: true, events });
+        } catch (err) {
+            console.error('[Catalog] Suggestions échouées:', err.message);
+            return res.status(500).json({ success: false, error: 'Indisponible.' });
         }
     });
 
