@@ -773,6 +773,11 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                     throw error;
                 }
                 metrics?.inc('orders_created_total', { kind: 'tickets', provider });
+                const termsVersion = req.body?.terms_version;
+                if (typeof termsVersion === 'string' && /^[\w.-]{4,64}$/.test(termsVersion)) {
+                    supabase.rpc('order_record_terms', { p_order_id: order.id, p_version: termsVersion })
+                        .then(({ error: e }) => e && console.warn('[Checkout] Version des conditions non notée:', e.message));
+                }
 
                 if (creditOnly) return payWithCredit(res, order);
                 // Si l'opérateur refuse, startPayment libère immédiatement les places.
