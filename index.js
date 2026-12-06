@@ -389,8 +389,7 @@ app.get('/api/email-queue/stats', async (req, res) => {
     try {
         const user = await getAuthenticatedUser(req);
         if (!user) return res.status(401).json({ success: false, error: 'Authentification requise.' });
-        const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).maybeSingle();
-        if (String(profile?.role || '').toUpperCase() !== 'ADMIN') {
+        if (!(await isAdminRequest(req, user))) {
             return res.status(403).json({ success: false, error: 'Accès réservé aux administrateurs.' });
         }
         const { data, error } = await supabase.rpc('queue_stats');
@@ -1079,7 +1078,7 @@ const { createAdmission } = require('./services/admission');
 const admission = createAdmission(supabase, metrics);
 // Envois d'argent par Jèko (admin) : avances, reversements, retraits ambassadeurs et collectes.
 const { registerPayoutRoutes } = require('./services/payouts');
-const payouts = registerPayoutRoutes(app, { supabase, getSetting, getAuthenticatedUser, rateLimit: sharedRateLimit });
+const payouts = registerPayoutRoutes(app, { supabase, getSetting, getAuthenticatedUser, isAdminRequest, rateLimit: sharedRateLimit });
 const checkout = registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit: sharedRateLimit, admission, metrics, getAuthenticatedUser, onJekoTransfer: payouts.handleTransferWebhook });
 
 // Agents (connexion par jeton signé), scanner et transfert de billet.
@@ -1121,6 +1120,19 @@ if (!DIDIT_API_KEY || !DIDIT_WORKFLOW_ID || !DIDIT_WEBHOOK_SECRET) {
 }
 
 /** Utilisateur Supabase authentifié à partir du header Authorization: Bearer <jwt>. */
+// Admin actif, et session validée par le code (aal2) si la double authentification est activée.
+// Le niveau vient du jeton, déjà vérifié par getAuthenticatedUser.
+async function isAdminRequest(req, user) {
+    let aal = 'aal1';
+    try {
+        const token = (req.headers.authorization || '').slice(7);
+        aal = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).aal || 'aal1';
+    } catch { /* jeton illisible : aal1 */ }
+    const { data, error } = await supabase.rpc('admin_check', { p_user: user.id, p_aal: aal });
+    if (error) throw error;
+    return data === true;
+}
+
 async function getAuthenticatedUser(req) {
     const header = req.headers.authorization || '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : null;

@@ -30,7 +30,7 @@ function jekoErrorMessage(status, data) {
     return JEKO_ERRORS[id] || `Jèko a refusé l'envoi (${status}${id ? ` ${id}` : ''}).`;
 }
 
-function registerPayoutRoutes(app, { supabase, getSetting, getAuthenticatedUser, rateLimit }) {
+function registerPayoutRoutes(app, { supabase, getSetting, getAuthenticatedUser, isAdminRequest, rateLimit }) {
     const limiter = rateLimit({
         prefix: 'payouts', windowMs: 60 * 1000, max: 30,
         message: { success: false, error: 'Trop de demandes. Patientez une minute.' }, standardHeaders: true, legacyHeaders: false,
@@ -59,8 +59,7 @@ function registerPayoutRoutes(app, { supabase, getSetting, getAuthenticatedUser,
     async function requireAdmin(req, res) {
         const user = await getAuthenticatedUser(req);
         if (!user) { res.status(401).json({ success: false, error: 'Authentification requise.' }); return null; }
-        const { data } = await supabase.from('profiles').select('role').eq('id', user.id).maybeSingle();
-        if (String(data?.role || '').toUpperCase() !== 'ADMIN') { res.status(403).json({ success: false, error: 'Réservé aux administrateurs.' }); return null; }
+        if (!(await isAdminRequest(req, user))) { res.status(403).json({ success: false, error: 'Réservé aux administrateurs (code de double authentification requis).' }); return null; }
         return user;
     }
 
