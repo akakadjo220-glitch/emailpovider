@@ -49,6 +49,7 @@ const CHECKOUT_ERRORS = {
     CASH_SALE_CASH_REMITTED: "Le cash de cette vente a déjà été remis : demandez à l'organisateur de l'annuler.",
     CASH_SALE_EVENT_STARTED: "L'événement a commencé : la vente ne peut plus être annulée.",
     CASH_SALE_TICKET_USED: 'Un billet de cette vente a déjà été scanné : annulation impossible.',
+    PENDING_LIMIT: 'Vous avez déjà 3 commandes en attente de paiement pour cet événement. Terminez-en une ou réessayez dans quelques minutes.',
 };
 
 function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit, admission, metrics, getAuthenticatedUser, onJekoTransfer }) {
@@ -108,7 +109,8 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
         const message = String(err?.message || '');
         const code = Object.keys(CHECKOUT_ERRORS).find(k => message.includes(k));
         if (!code) return null;
-        const status = ['SOLD_OUT', 'INSTALLMENT_PENDING', 'POS_CREDIT_EXHAUSTED'].includes(code) || code.startsWith('CASH_SALE_') ? 409
+        const status = code === 'PENDING_LIMIT' ? 429
+            : ['SOLD_OUT', 'INSTALLMENT_PENDING', 'POS_CREDIT_EXHAUSTED'].includes(code) || code.startsWith('CASH_SALE_') ? 409
             : ['NOT_EVENT_ORGANIZER', 'AGENT_NOT_POS', 'AGENT_WRONG_EVENT'].includes(code) ? 403 : 400;
         return { status, error: CHECKOUT_ERRORS[code], code };
     }
@@ -124,6 +126,26 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
             network: payment.network ? String(payment.network).slice(0, 64) : undefined,
             countryCode: payment.countryCode ? String(payment.countryCode).slice(0, 4) : undefined,
         };
+    }
+
+    // Numéro bloqué après des paiements refusés en série (5 en 1 h) : répond 429 et renvoie true.
+    async function payerBlocked(res, paymentInput) {
+        if (!paymentInput?.phone) return false;
+        const { data: until } = await supabase.rpc('payer_blocked_until', { p_phone: paymentInput.phone });
+        if (!until) return false;
+        const at = new Date(until).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Abidjan' });
+        res.status(429).json({ success: false, code: 'PAYER_BLOCKED', error: `Trop de paiements refusés avec ce numéro. Réessayez après ${at} ou choisissez un autre moyen de paiement.` });
+        return true;
+    }
+
+    // Avant le paiement : un échec doit trouver le numéro déjà noté sur la commande.
+    async function recordCheckout(orderId, termsVersion, paymentInput) {
+        const { error } = await supabase.rpc('order_record_checkout', {
+            p_order_id: orderId,
+            p_terms_version: typeof termsVersion === 'string' ? termsVersion.slice(0, 64) : null,
+            p_payer_phone: paymentInput?.phone || null,
+        });
+        if (error) console.warn('[Checkout] Notes de commande non enregistrées:', error.message);
     }
 
     /**
@@ -753,6 +775,8 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                 return res.status(400).json({ success: false, error: 'Numéro Mobile Money invalide.' });
             }
 
+            if (await payerBlocked(res, paymentInput)) return;
+
             // Salle d'attente : au-delà du débit autorisé pour cet événement, 429 + Retry-After.
             const createAndStart = async () => {
                 const { data: order, error } = await supabase.rpc('create_order', {
@@ -769,15 +793,20 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                 if (error) {
                     const mapped = mapSqlError(error);
                     metrics?.inc('checkout_rejected_total', { code: mapped?.code || 'error' });
+                    if (mapped?.code === 'PENDING_LIMIT') {
+                        const contact = email || phone;
+                        supabase.rpc('raise_security_alert', {
+                            p_kind: 'pending_limit', p_severity: 'info',
+                            p_subject: `Commandes en attente au plafond (3) pour ${contact}`,
+                            p_organizer: null, p_details: { event_id, contact },
+                            p_dedupe: `pending-limit:${event_id}:${contact}:${new Date().toISOString().slice(0, 13)}`,
+                        }).then(({ error: e }) => e && console.warn('[Checkout] Alerte non enregistrée:', e.message));
+                    }
                     if (mapped) return res.status(mapped.status).json({ success: false, error: mapped.error, code: mapped.code });
                     throw error;
                 }
                 metrics?.inc('orders_created_total', { kind: 'tickets', provider });
-                const termsVersion = req.body?.terms_version;
-                if (typeof termsVersion === 'string' && /^[\w.-]{4,64}$/.test(termsVersion)) {
-                    supabase.rpc('order_record_terms', { p_order_id: order.id, p_version: termsVersion })
-                        .then(({ error: e }) => e && console.warn('[Checkout] Version des conditions non notée:', e.message));
-                }
+                await recordCheckout(order.id, req.body?.terms_version, paymentInput);
 
                 if (creditOnly) return payWithCredit(res, order);
                 // Si l'opérateur refuse, startPayment libère immédiatement les places.
@@ -806,6 +835,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
         if (await providerUnavailable(res, provider)) return;
         const paymentInput = cleanPaymentInput(provider, payment);
         if (!paymentInput) return res.status(400).json({ success: false, error: 'Numéro Mobile Money invalide.' });
+        if (await payerBlocked(res, paymentInput)) return;
 
         const { data: order, error } = await supabase.rpc(rpcName, { ...rpcArgs, p_provider: provider });
         if (error) {
@@ -813,6 +843,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
             if (mapped) return res.status(mapped.status).json({ success: false, error: mapped.error, code: mapped.code });
             throw error;
         }
+        await recordCheckout(order.id, null, paymentInput);
         return startPayment(res, order, provider, paymentInput);
     }
 
