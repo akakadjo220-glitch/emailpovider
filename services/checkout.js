@@ -830,7 +830,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
         };
     }
 
-    async function createAndPay(res, rpcName, rpcArgs, provider, payment) {
+    async function createAndPay(res, rpcName, rpcArgs, provider, payment, termsVersion = null) {
         if (!PROVIDERS.includes(provider)) return res.status(400).json({ success: false, error: 'Moyen de paiement invalide.' });
         if (await providerUnavailable(res, provider)) return;
         const paymentInput = cleanPaymentInput(provider, payment);
@@ -843,7 +843,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
             if (mapped) return res.status(mapped.status).json({ success: false, error: mapped.error, code: mapped.code });
             throw error;
         }
-        await recordCheckout(order.id, null, paymentInput);
+        await recordCheckout(order.id, termsVersion, paymentInput);
         return startPayment(res, order, provider, paymentInput);
     }
 
@@ -854,13 +854,13 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
      */
     app.post('/api/checkout/donations', checkoutLimiter, async (req, res) => {
         try {
-            const { campaign_id, amount, provider, buyer, payment } = req.body || {};
+            const { campaign_id, amount, provider, buyer, payment, terms_version } = req.body || {};
             if (!isUuid(campaign_id)) return res.status(400).json({ success: false, error: 'Collecte invalide.' });
             return await createAndPay(res, 'create_donation_order', {
                 p_campaign_id: campaign_id,
                 p_amount: Number(amount),
                 p_buyer: buyerFrom(buyer),
-            }, provider, payment);
+            }, provider, payment, terms_version);
         } catch (err) {
             console.error('[Checkout] Don échoué:', err);
             return res.status(500).json({ success: false, error: 'Impossible de créer la contribution.' });
