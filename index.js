@@ -764,6 +764,7 @@ app.post('/api/auth/signup', async (req, res) => {
         const password = String(req.body.password || '');
         const name = String(req.body.name || '').trim().slice(0, 120);
         const phone = String(req.body.phone || '').replace(/[^\d+]/g, '').slice(0, 20);
+        const country = String(req.body.country || '').trim().slice(0, 80);
         // Vraie adresse e-mail obligatoire (plus de compte « téléphone ») ; le numéro sert à contacter l'organisateur.
         if (!isDeliverableEmail(email) || password.length < 6 || password.length > 72) {
             return res.status(400).json({ success: false, error: 'Adresse e-mail ou mot de passe invalide (6 caractères minimum).' });
@@ -794,6 +795,11 @@ app.post('/api/auth/signup', async (req, res) => {
 
         const profile = { id: userId, email, role, name: name || email.split('@')[0], phone: phone || null };
         if (role === 'ORGANIZER') profile.status = 'pending'; // l'organisateur doit être approuvé
+        // Pays de l'organisateur : il y crée ses événements (les autres pays sont accordés par l'admin).
+        if (role === 'ORGANIZER' && country) {
+            const { data: known } = await supabase.from('supported_countries').select('name').eq('name', country).eq('is_active', true).maybeSingle();
+            if (known) profile.country = known.name;
+        }
         const { error: profileErr } = await supabase.from('profiles').upsert([profile], { onConflict: 'id' });
         if (profileErr) throw profileErr;
 
