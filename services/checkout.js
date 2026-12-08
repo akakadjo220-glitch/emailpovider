@@ -139,11 +139,13 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
     }
 
     // Avant le paiement : un échec doit trouver le numéro déjà noté sur la commande.
-    async function recordCheckout(orderId, termsVersion, paymentInput) {
+    async function recordCheckout(orderId, termsVersion, paymentInput, source) {
         const { error } = await supabase.rpc('order_record_checkout', {
             p_order_id: orderId,
             p_terms_version: typeof termsVersion === 'string' ? termsVersion.slice(0, 64) : null,
             p_payer_phone: paymentInput?.phone || null,
+            // Provenance du lien (?src=…), validée en base.
+            p_source: typeof source === 'string' ? source.slice(0, 32) : null,
         });
         if (error) console.warn('[Checkout] Notes de commande non enregistrées:', error.message);
     }
@@ -806,7 +808,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                     throw error;
                 }
                 metrics?.inc('orders_created_total', { kind: 'tickets', provider });
-                await recordCheckout(order.id, req.body?.terms_version, paymentInput);
+                await recordCheckout(order.id, req.body?.terms_version, paymentInput, req.body?.source);
 
                 if (creditOnly) return payWithCredit(res, order);
                 // Si l'opérateur refuse, startPayment libère immédiatement les places.
