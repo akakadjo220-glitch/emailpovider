@@ -1147,7 +1147,7 @@ const checkout = registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmai
 
 // Agents (connexion par jeton signé), scanner et transfert de billet.
 const { registerScannerRoutes } = require('./services/scanner');
-registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit: sharedRateLimit, checkout });
+registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit: sharedRateLimit, checkout, readWalletToken, verifyOtp, normalizeIdentifier });
 
 // Catalogue public cacheable (liste, carte, page événement).
 const { registerCatalogRoutes } = require('./services/catalog');

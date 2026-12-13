@@ -12,8 +12,9 @@ const { ticketEmailHtml, firstName } = require('./ticketEmail');
 
 const AGENT_TOKEN_TTL_S = 12 * 60 * 60;
 const MAX_SYNC_BATCH = 500;
+const escapeHtml = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkout }) {
+function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkout, readWalletToken, verifyOtp, normalizeIdentifier }) {
     const TOKEN_SECRET = process.env.AGENT_TOKEN_SECRET
         || crypto.createHash('sha256').update(`agent-token:${process.env.SUPABASE_SERVICE_ROLE_KEY}`).digest('hex');
 
@@ -231,19 +232,33 @@ function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkou
         try {
             const ticketId = String(req.body?.ticket_id || '').trim();
             const name = String(req.body?.recipient_name || '').trim().slice(0, 200);
-            const owner = String(req.body?.owner_contact || '').trim().slice(0, 320);
             const channel = req.body?.channel === 'wa' ? 'wa' : 'email';
             const contact = channel === 'wa'
                 ? String(req.body?.recipient_contact || '').replace(/[^\d+]/g, '')
                 : String(req.body?.recipient_contact || '').trim().toLowerCase();
 
             if (!ticketId || !name) return res.status(400).json({ success: false, error: 'Billet et destinataire requis.' });
-            if (!owner) return res.status(400).json({ success: false, error: "Indiquez l'e-mail ou le numéro utilisé à l'achat." });
             if (channel === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact)) {
                 return res.status(400).json({ success: false, error: 'Adresse email invalide.' });
             }
             if (channel === 'wa' && !/^\+?\d{8,15}$/.test(contact)) {
                 return res.status(400).json({ success: false, error: 'Numéro WhatsApp invalide.' });
+            }
+
+            // Preuve que le billet est le sien : « Mes billets » déjà ouvert sur ce téléphone (jeton signé),
+            // sinon le code reçu sur le contact de l'achat. Connaître la référence et le contact ne suffit plus
+            // (référence visible sur une photo du billet, contact souvent connu de l'entourage).
+            const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+            let owner = bearer ? await readWalletToken(bearer) : null;
+            if (!owner) {
+                const claimed = normalizeIdentifier(req.body?.owner_contact).slice(0, 320);
+                if (!claimed) return res.status(400).json({ success: false, error: "Indiquez l'e-mail ou le numéro utilisé à l'achat." });
+                const code = String(req.body?.code || '').trim();
+                if (!code) return res.status(401).json({ success: false, code: 'VERIFY', error: 'Saisissez le code reçu pour confirmer le transfert.' });
+                if (!(await verifyOtp(claimed, 'tickets', code, { consume: true }))) {
+                    return res.status(400).json({ success: false, code: 'VERIFY', error: 'Code incorrect ou expiré.' });
+                }
+                owner = claimed;
             }
 
             const { data, error } = await supabase.rpc('transfer_ticket', {
@@ -281,6 +296,11 @@ function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkou
                         intro: `${from} un billet à votre nom pour ${eventTitle}.`,
                         eventTitle, eventDate, location, tickets: [{ ticketType, holder: name, ticketRef: newId, qrUrl }],
                     }));
+                }
+                // L'ancien titulaire est prévenu (e-mail) : un transfert qu'il n'a pas fait se voit tout de suite.
+                if (owner.includes('@')) {
+                    await enqueueEmail(owner, `Votre billet pour ${eventTitle} a été transféré`,
+                        `<p>Bonjour,</p><p>Votre billet <b>${escapeHtml(ticketId)}</b> pour <b>${escapeHtml(eventTitle)}</b> a été transféré à <b>${escapeHtml(name)}</b>. Son ancien QR code ne fonctionne plus.</p><p>Ce n'est pas vous ? Écrivez-nous tout de suite à support@babipass.com.</p><p>Babipass</p>`);
                 }
             } catch (notifyErr) {
                 console.error('[Transfer] Notification échouée:', notifyErr.message);
