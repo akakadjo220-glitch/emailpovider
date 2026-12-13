@@ -37,6 +37,7 @@ async function sendWaSenderMessage(to, text) {
     const cleanPhone = to.replace(/[^0-9]/g, '');
 
     try {
+        if (provider === 'meta') return await require('./metaWhatsApp').sendText(cleanPhone, text);
         if (provider === 'openwa') {
             const { openwaUrl, openwaSessionId, openwaToken } = waConfig;
             if (!openwaUrl || !openwaSessionId) {

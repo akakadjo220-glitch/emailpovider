@@ -290,7 +290,9 @@ function createWorker({ supabase, getSetting, dispatchWhatsApp, checkout }) {
                 + `Code avoir : ${c.code}\n`
                 + (c.expires_at ? `Valable jusqu'au ${new Date(c.expires_at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}.\n` : '')
                 + `\nSaisissez ce code au moment de payer votre prochain billet.`;
-            await messageBuyer(c, `Votre avoir Babipass : ${c.code}`, text, `credit:${c.code}`);
+            const validity = c.expires_at ? `valable jusqu'au ${new Date(c.expires_at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}` : 'sans date limite';
+            await messageBuyer(c, `Votre avoir Babipass : ${c.code}`, text, `credit:${c.code}`,
+                { template: 'avoir_tontine', params: [title, amount(c.amount), c.code, validity] });
         }
         console.log(`[Tontine] ${credits.length} achat(s) annulé(s) après échéance, avoir(s) envoyé(s)`);
     }
@@ -311,15 +313,16 @@ function createWorker({ supabase, getSetting, dispatchWhatsApp, checkout }) {
             const text = `⏰ Rappel Tontine : votre tranche ${r.tranche}/${r.count} de ${Number(r.amount).toLocaleString('fr-FR')} FCFA pour « ${title} » est à payer avant le ${due}.\n\n`
                 + `Payez-la depuis « Mes billets » : https://babipass.com/tickets\n\n`
                 + `Sans paiement, le billet sera annulé et les sommes déjà versées vous seront rendues en avoir.`;
-            await messageBuyer(r, `Rappel : tranche ${r.tranche}/${r.count} à payer avant le ${due}`, text, `tontine-reminder:${r.order_id}:${r.tranche}`);
+            await messageBuyer(r, `Rappel : tranche ${r.tranche}/${r.count} à payer avant le ${due}`, text, `tontine-reminder:${r.order_id}:${r.tranche}`,
+                { template: 'rappel_tranche', params: [`${r.tranche}/${r.count}`, Number(r.amount).toLocaleString('fr-FR'), title, due] });
         }
         console.log(`[Tontine] ${reminders.length} rappel(s) d'échéance mis en file`);
     }
 
     /** WhatsApp si l'acheteur a choisi WhatsApp, sinon e-mail. */
-    async function messageBuyer(buyer, subject, text, dedupeKey) {
+    async function messageBuyer(buyer, subject, text, dedupeKey, wa = {}) {
         const row = buyer.contact_method === 'wa' && buyer.buyer_phone
-            ? { table: 'whatsapp_queue', data: { phone: buyer.buyer_phone, message: text } }
+            ? { table: 'whatsapp_queue', data: { phone: buyer.buyer_phone, message: text, ...wa } }
             : buyer.buyer_email
                 ? { table: 'email_queue', data: { to_email: buyer.buyer_email, subject, html_body: `<p>${escapeHtml(text).replace(/\n/g, '<br>')}</p>`, dedupe_key: dedupeKey } }
                 : null;

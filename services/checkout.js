@@ -627,6 +627,16 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                     phone: order.buyer_phone,
                     message: `🎉 Merci ${buyerFirst} pour votre achat !\n\n🎟️ *${event.title}*${tickets.length > 1 ? ` · billet ${i + 1}/${tickets.length}` : ''}\n📅 ${eventDate}\n📍 ${location}\n🏷️ ${typeNames[ticket.ticket_type] || 'Standard'}${ticket.guest_name ? `\n👤 ${ticket.guest_name}` : ''}\nRéf. ${ticket.id}\n\nPrésentez ce QR code à l'entrée. Tous vos billets : https://babipass.com/tickets\n\n_Babipass_`,
                     media_url: `${PUBLIC_API_URL}/api/public/qr?s=480&d=${encodeURIComponent(ticket.qr_code)}`,
+                    // Modèle Meta « billet_achat » : prénom, événement, date, lieu, catégorie, référence.
+                    template: 'billet_achat',
+                    params: [
+                        buyerFirst,
+                        `${event.title}${tickets.length > 1 ? ` · billet ${i + 1}/${tickets.length}` : ''}`,
+                        eventDate,
+                        location,
+                        `${typeNames[ticket.ticket_type] || 'Standard'}${ticket.guest_name ? ` · ${ticket.guest_name}` : ''}`,
+                        ticket.id,
+                    ],
                 }));
                 const { error } = await supabase.from('whatsapp_queue').insert(rows);
                 if (error) throw error;

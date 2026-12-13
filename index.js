@@ -212,6 +212,7 @@ app.get(['/sitemap.xml', '/api/sitemap.xml'], async (req, res) => {
 // ─── WHATSAPP AI BOT WEBHOOK ───────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════
 const WhatsAppAIBot = require('./services/WhatsAppAIBot');
+const metaWhatsApp = require('./services/metaWhatsApp');
 
 // Le fournisseur WhatsApp appelle /api/whatsapp/webhook?t=<WA_WEBHOOK_SECRET> ; sans ce secret,
 // n'importe qui ferait écrire le robot (et payer l'IA) vers le numéro de son choix.
@@ -246,6 +247,61 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
         res.status(500).send('Error');
     }
 });
+
+// ─── Webhook de l'API WhatsApp officielle (Meta) ───────────────────────────
+// GET : Meta vérifie l'adresse avec META_WA_VERIFY_TOKEN. POST : corps signé avec le secret de l'app (META_APP_SECRET).
+const META_WA_VERIFY_TOKEN = process.env.META_WA_VERIFY_TOKEN || '';
+const META_APP_SECRET = process.env.META_APP_SECRET || '';
+
+app.get('/api/whatsapp/meta', (req, res) => {
+    const ok = META_WA_VERIFY_TOKEN && req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === META_WA_VERIFY_TOKEN;
+    return ok ? res.status(200).type('text/plain').send(String(req.query['hub.challenge'] || '')) : res.status(403).end();
+});
+
+app.post('/api/whatsapp/meta', (req, res) => {
+    const sig = String(req.headers['x-hub-signature-256'] || '').replace(/^sha256=/, '');
+    const expected = META_APP_SECRET && req.rawBody ? crypto.createHmac('sha256', META_APP_SECRET).update(req.rawBody).digest('hex') : '';
+    if (!expected || sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+        return res.status(401).end();
+    }
+    res.status(200).end(); // Meta renvoie le message si la réponse tarde : on répond d'abord, on traite ensuite.
+    for (const entry of req.body?.entry || []) {
+        for (const change of entry.changes || []) {
+            for (const msg of change.value?.messages || []) {
+                if (msg.type !== 'text' || !msg.from) continue;
+                handleMetaIncoming(msg.from, String(msg.text?.body || '').trim())
+                    .catch(err => console.error('[WhatsApp Meta] Réponse impossible :', err.message));
+            }
+        }
+    }
+});
+
+const TICKET_KEYWORD = /^(mon |mes )?(billet|ticket)s?\s*[.!?]*$/i;
+
+async function handleMetaIncoming(from, text) {
+    if (!text) return;
+    if (TICKET_KEYWORD.test(text)) return sendTicketsByWhatsApp(from);
+    return WhatsAppAIBot.handleIncomingMessage(from, text);
+}
+
+// WhatsApp garantit le numéro de l'expéditeur : il reçoit les billets achetés avec ce numéro, sans code.
+async function sendTicketsByWhatsApp(from) {
+    const { tickets } = await walletContents(from);
+    const since = Date.now() - 12 * 60 * 60 * 1000;
+    const upcoming = tickets.filter(t => t.status === 'valid' && t.qr_code && (!t.event_date || new Date(t.event_date).getTime() >= since));
+    if (!upcoming.length) {
+        return metaWhatsApp.sendText(from, "Aucun billet à venir n'est relié à ce numéro.\n\nSi vous avez acheté avec un autre numéro ou un e-mail, retrouvez vos billets ici : https://babipass.com/tickets");
+    }
+    const MAX = 10;
+    const apiUrl = (process.env.PUBLIC_API_URL || '').replace(/\/$/, '');
+    for (const t of upcoming.slice(0, MAX)) {
+        const date = t.event_date ? new Date(t.event_date).toLocaleString('fr-FR', { timeZone: 'Africa/Abidjan', weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '';
+        const where = [t.event_location, t.event_city].filter(Boolean).join(', ');
+        const caption = `🎟️ *${t.event_title}*\n📅 ${date}\n📍 ${where}\n🏷️ ${t.ticket_type_name || 'Standard'}${t.guest_name ? `\n👤 ${t.guest_name}` : ''}\nRéf. ${t.id}\n\nPrésentez ce QR code à l'entrée.`;
+        await metaWhatsApp.sendImage(from, `${apiUrl}/api/public/qr?s=480&d=${encodeURIComponent(t.qr_code)}`, caption);
+    }
+    if (upcoming.length > MAX) await metaWhatsApp.sendText(from, `… et ${upcoming.length - MAX} autre(s) billet(s) : https://babipass.com/tickets`);
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // ─── PUBLIC WEB AI CHATBOT ───────────────────────────────────────────────
@@ -409,6 +465,8 @@ async function dispatchWhatsApp(job) {
     if (!waConfig) {
         throw new Error("wa_config manquante ou incomplète sur la plateforme.");
     }
+
+    if (waConfig.provider === 'meta') return metaWhatsApp.dispatch(cleanPhone, job);
 
     if (waConfig.provider === 'openwa') {
         if (!waConfig.openwaUrl || !waConfig.openwaSessionId) {
@@ -677,7 +735,7 @@ async function sendOtp({ purpose, code, email, phone, context = {} }) {
     // Inscription, mot de passe oublié, ambassadeurs : e-mail uniquement (gratuit).
     // WhatsApp ne sert plus qu'à la récupération de billets des acheteurs.
     if (phone && purpose === 'tickets') {
-        tasks.push(supabase.from('whatsapp_queue').insert([{ phone, message: OTP_WA_MESSAGE[purpose](code, context) }])
+        tasks.push(supabase.from('whatsapp_queue').insert([{ phone, message: OTP_WA_MESSAGE[purpose](code, context), template: 'code_verification', params: [code] }])
             .then(({ error }) => { if (error) throw error; }));
     }
     const results = await Promise.allSettled(tasks);

@@ -115,7 +115,7 @@ function createHealthAlerts({ supabase, env = process.env, now = () => new Date(
                 });
             }
             for (const phone of phones) {
-                whatsappRows.push({ phone, message: `⚠️ Alerte Babipass : ${text}`, dedupe_key: `alert:${rule.key}:${bucket}:${phone}` });
+                whatsappRows.push({ phone, message: `⚠️ Alerte Babipass : ${text}`, template: 'alerte_babipass', params: [text], dedupe_key: `alert:${rule.key}:${bucket}:${phone}` });
             }
         }
         // ignoreDuplicates : une alerte déjà envoyée dans la période n'est pas renvoyée.

@@ -268,7 +268,12 @@ function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkou
 
             try {
                 if (channel === 'wa') {
-                    const { error: waError } = await supabase.from('whatsapp_queue').insert([{ phone: contact, message, media_url: qrUrl }]);
+                    const { error: waError } = await supabase.from('whatsapp_queue').insert([{
+                        phone: contact, message, media_url: qrUrl,
+                        // Modèle Meta « billet_transfert » : prénom, « X vous a transféré », événement, date, lieu, catégorie, référence.
+                        template: 'billet_transfert',
+                        params: [firstName(name), from, eventTitle, eventDate, location, `${ticketType} · ${name}`, newId],
+                    }]);
                     if (waError) throw waError;
                 } else {
                     await enqueueEmail(contact, `🎟️ ${from} un billet : ${eventTitle}`, ticketEmailHtml({
