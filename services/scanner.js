@@ -301,6 +301,13 @@ function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkou
                 if (owner.includes('@')) {
                     await enqueueEmail(owner, `Votre billet pour ${eventTitle} a été transféré`,
                         `<p>Bonjour,</p><p>Votre billet <b>${escapeHtml(ticketId)}</b> pour <b>${escapeHtml(eventTitle)}</b> a été transféré à <b>${escapeHtml(name)}</b>. Son ancien QR code ne fonctionne plus.</p><p>Ce n'est pas vous ? Écrivez-nous tout de suite à support@babipass.com.</p><p>Babipass</p>`);
+                } else if (/^\+?\d{8,15}$/.test(owner)) {
+                    // Modèle Meta « transfert_alerte » : référence, événement, destinataire.
+                    const { error: alertError } = await supabase.from('whatsapp_queue').insert([{
+                        phone: owner, template: 'transfert_alerte', params: [ticketId, eventTitle, name],
+                        message: `Bonjour, votre billet ${ticketId} pour ${eventTitle} a été transféré à ${name}. L'ancien QR code ne fonctionne plus.\n\nCe n'est pas vous ? Contactez-nous immédiatement en répondant à ce message.\n\n_Babipass_`,
+                    }]);
+                    if (alertError) throw alertError;
                 }
             } catch (notifyErr) {
                 console.error('[Transfer] Notification échouée:', notifyErr.message);
