@@ -1057,6 +1057,46 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
     });
 
     /**
+     * POST /api/checkout/orders/:id/cancel  { token }
+     * L'acheteur a fermé la fenêtre Paystack sans payer : places libérées tout de suite
+     * (au lieu de 15 min). Paystack est interrogé d'abord : payé → billets ; en cours → on attend.
+     * La commande passe « expired » (pas « failed ») : un paiement confirmé plus tard reste traité (48 h).
+     */
+    app.post('/api/checkout/orders/:id/cancel', checkoutLimiter, async (req, res) => {
+        try {
+            if (!isUuid(req.params.id)) return res.status(404).json({ success: false, error: 'Commande introuvable.' });
+            const order = await getOrder(req.params.id);
+            if (!order || !safeEqual(order.public_token, req.body?.token)) {
+                return res.status(404).json({ success: false, error: 'Commande introuvable.' });
+            }
+            // Achats de billets seulement (dons, tranches, commissions : expiration normale).
+            if (order.status !== 'pending' || order.provider !== 'paystack' || (order.kind || 'tickets') !== 'tickets') {
+                return res.json({ success: true, status: order.status });
+            }
+
+            const config = await getSetting('paystack_config');
+            if (!config?.secretKey) return res.json({ success: true, status: 'pending' });
+            const { ok, status: httpStatus, data } = await fetchJson(`https://api.paystack.co/transaction/verify/${encodeURIComponent(order.provider_ref || order.id)}`, {
+                headers: { Authorization: `Bearer ${config.secretKey}` },
+            });
+            const txStatus = data?.data?.status;
+            if (txStatus === 'success') {
+                return res.json({ success: true, status: await processOrder(order, { source: 'cancel-check', force: true }) });
+            }
+            // Transaction jamais lancée (404), abandonnée ou refusée : on libère. Sinon (validation en cours sur le téléphone…) on attend.
+            const released = (!ok && httpStatus === 404) || ['abandoned', 'failed'].includes(txStatus);
+            if (!released) return res.json({ success: true, status: 'pending' });
+            const { error } = await supabase.rpc('release_order', { p_order_id: order.id, p_status: 'expired', p_reason: 'Fenêtre de paiement fermée sans payer' });
+            if (error) throw error;
+            return res.json({ success: true, status: 'expired' });
+        } catch (err) {
+            console.error('[Checkout] Annulation de commande échouée:', err.message);
+            // Sans annulation, la commande expire seule au bout de 15 min : rien de bloquant pour l'acheteur.
+            return res.json({ success: true, status: 'pending' });
+        }
+    });
+
+    /**
      * POST /api/checkout/orders/:id/commune  { token, commune_id }
      * Commune indiquée après le paiement (page « paiement réussi ») : sert à la carte des acheteurs.
      */
