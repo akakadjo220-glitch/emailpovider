@@ -109,6 +109,9 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
 
     function mapSqlError(err) {
         const message = String(err?.message || '');
+        // Pause après trop d'essais : secondes restantes, affichées en décompte par le site.
+        const wait = message.match(/BUYER_WAIT:(\d+)/);
+        if (wait) return { status: 409, error: "Trop d'essais d'achat à la suite. Réessayez dans quelques minutes.", code: 'BUYER_WAIT', retryAfter: Number(wait[1]) };
         // Limite par acheteur : le message de la base donne déjà les chiffres (réglables par l'admin).
         const limit = message.match(/BUYER_LIMIT: (.+)/);
         if (limit) return { status: 409, error: limit[1].trim(), code: 'BUYER_LIMIT' };
@@ -820,7 +823,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                             p_dedupe: `pending-limit:${event_id}:${contact}:${new Date().toISOString().slice(0, 13)}`,
                         }).then(({ error: e }) => e && console.warn('[Checkout] Alerte non enregistrée:', e.message));
                     }
-                    if (mapped) return res.status(mapped.status).json({ success: false, error: mapped.error, code: mapped.code });
+                    if (mapped) return res.status(mapped.status).json({ success: false, error: mapped.error, code: mapped.code, retry_after: mapped.retryAfter });
                     throw error;
                 }
                 metrics?.inc('orders_created_total', { kind: 'tickets', provider });
@@ -858,7 +861,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
         const { data: order, error } = await supabase.rpc(rpcName, { ...rpcArgs, p_provider: provider });
         if (error) {
             const mapped = mapSqlError(error);
-            if (mapped) return res.status(mapped.status).json({ success: false, error: mapped.error, code: mapped.code });
+            if (mapped) return res.status(mapped.status).json({ success: false, error: mapped.error, code: mapped.code, retry_after: mapped.retryAfter });
             throw error;
         }
         await recordCheckout(order.id, termsVersion, paymentInput);
@@ -936,7 +939,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
             const { data, error } = await supabase.rpc('physical_batch_quote', physicalArgs(user, req.body));
             if (error) {
                 const mapped = mapSqlError(error);
-                if (mapped) return res.status(mapped.status).json({ success: false, error: mapped.error, code: mapped.code });
+                if (mapped) return res.status(mapped.status).json({ success: false, error: mapped.error, code: mapped.code, retry_after: mapped.retryAfter });
                 throw error;
             }
             return res.json({ success: true, quote: data });
@@ -958,7 +961,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
             const { data, error } = await supabase.rpc('create_physical_batch', physicalArgs(user, req.body));
             if (error) {
                 const mapped = mapSqlError(error);
-                if (mapped) return res.status(mapped.status).json({ success: false, error: mapped.error, code: mapped.code });
+                if (mapped) return res.status(mapped.status).json({ success: false, error: mapped.error, code: mapped.code, retry_after: mapped.retryAfter });
                 throw error;
             }
             return res.json({ success: true, ...data });
