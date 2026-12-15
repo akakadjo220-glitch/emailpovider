@@ -40,6 +40,8 @@ const CHECKOUT_ERRORS = {
     CREDIT_FULL_ONLY: "L'avoir s'utilise pour un paiement en une fois.",
     NOT_EVENT_ORGANIZER: "Cet événement ne vous appartient pas.",
     INVALID_CATEGORY: 'Catégorie de billet invalide.',
+    VENUE_CAPACITY_REQUIRED: "Indiquez d'abord la capacité autorisée du lieu (Modifier l'événement → Billets) avant d'imprimer des billets physiques.",
+    PHYSICAL_QUOTA_EXCEEDED: "Plus assez de places dans cette catégorie : billets en ligne et physiques ensemble ne peuvent pas dépasser la quantité prévue. Réduisez le lot ou augmentez la catégorie (dans la limite de la capacité du lieu).",
     POS_CREDIT_EXHAUSTED: "Crédit guichet épuisé : l'organisateur doit recharger son crédit pour continuer les ventes en espèces.",
     AGENT_NOT_POS: "Ce compte agent n'est pas autorisé à vendre au guichet.",
     AGENT_WRONG_EVENT: "Cet événement n'est pas attribué à votre guichet.",
@@ -110,7 +112,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
         const code = Object.keys(CHECKOUT_ERRORS).find(k => message.includes(k));
         if (!code) return null;
         const status = code === 'PENDING_LIMIT' ? 429
-            : ['SOLD_OUT', 'INSTALLMENT_PENDING', 'POS_CREDIT_EXHAUSTED'].includes(code) || code.startsWith('CASH_SALE_') ? 409
+            : ['SOLD_OUT', 'PHYSICAL_QUOTA_EXCEEDED', 'INSTALLMENT_PENDING', 'POS_CREDIT_EXHAUSTED'].includes(code) || code.startsWith('CASH_SALE_') ? 409
             : ['NOT_EVENT_ORGANIZER', 'AGENT_NOT_POS', 'AGENT_WRONG_EVENT'].includes(code) ? 403 : 400;
         return { status, error: CHECKOUT_ERRORS[code], code };
     }
