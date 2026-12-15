@@ -109,6 +109,9 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
 
     function mapSqlError(err) {
         const message = String(err?.message || '');
+        // Limite par acheteur : le message de la base donne déjà les chiffres (réglables par l'admin).
+        const limit = message.match(/BUYER_LIMIT: (.+)/);
+        if (limit) return { status: 409, error: limit[1].trim(), code: 'BUYER_LIMIT' };
         const code = Object.keys(CHECKOUT_ERRORS).find(k => message.includes(k));
         if (!code) return null;
         const status = code === 'PENDING_LIMIT' ? 429
@@ -798,7 +801,8 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                     p_items: itemList,
                     p_payment_mode: payment_mode,
                     p_provider: provider,
-                    p_buyer: { name: String(buyer.name || '').slice(0, 200) || null, email, phone, contact_method: contactMethod },
+                    // payer_phone : numéro Mobile Money qui paie, compté dans la limite par acheteur.
+                    p_buyer: { name: String(buyer.name || '').slice(0, 200) || null, email, phone, contact_method: contactMethod, payer_phone: paymentInput.phone || null },
                     p_referral_code: referral_code ? String(referral_code).slice(0, 64) : null,
                     p_buyer_location: cleanBuyerLocation(buyer_location),
                     p_ttl_minutes: ORDER_TTL_MINUTES,
