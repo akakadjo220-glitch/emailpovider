@@ -764,7 +764,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
 
     app.post('/api/checkout/orders', checkoutLimiter, async (req, res) => {
         try {
-            const { event_id, items, payment_mode = 'full', provider, buyer = {}, buyer_location = null, referral_code = null, payment = {}, credit_code = null } = req.body || {};
+            const { event_id, items, payment_mode = 'full', provider, buyer = {}, buyer_location = null, referral_code = null, payment = {}, credit_code = null, business_code = null } = req.body || {};
             const creditCode = credit_code ? String(credit_code).trim().slice(0, 32) : null;
             // « credit » : tout est réglé par l'avoir, aucun opérateur.
             const creditOnly = provider === 'credit' && !!creditCode;
@@ -805,7 +805,9 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                     p_payment_mode: payment_mode,
                     p_provider: provider,
                     // payer_phone : numéro Mobile Money qui paie, compté dans la limite par acheteur.
-                    p_buyer: { name: String(buyer.name || '').slice(0, 200) || null, email, phone, contact_method: contactMethod, payer_phone: paymentInput.phone || null },
+                    p_buyer: { name: String(buyer.name || '').slice(0, 200) || null, email, phone, contact_method: contactMethod, payer_phone: paymentInput.phone || null,
+                        // Lien Babipass Business : vérifié en base (demande validée, cet événement, une seule fois).
+                        business_code: /^[A-Za-z0-9]{8,32}$/.test(String(business_code || '')) ? String(business_code) : null },
                     p_referral_code: referral_code ? String(referral_code).slice(0, 64) : null,
                     p_buyer_location: cleanBuyerLocation(buyer_location),
                     p_ttl_minutes: ORDER_TTL_MINUTES,
@@ -1053,6 +1055,52 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
         } catch (err) {
             console.error('[Checkout] Lecture de commande échouée:', err);
             return res.status(500).json({ success: false, error: 'Erreur de vérification du paiement.' });
+        }
+    });
+
+    const businessLimiter = rateLimit({
+        prefix: 'business',
+        windowMs: 60 * 60 * 1000,
+        max: 5,
+        message: { success: false, error: 'Trop de demandes. Réessayez dans une heure.' },
+        standardHeaders: true,
+        legacyHeaders: false,
+    });
+    const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    /**
+     * POST /api/business/requests — Babipass Business : demande d'achat groupé d'une entreprise.
+     * Enregistrée pour l'admin (onglet Entreprises) ; support@babipass.com est prévenu.
+     */
+    app.post('/api/business/requests', businessLimiter, async (req, res) => {
+        try {
+            const b = req.body || {};
+            const text = (v, max) => String(v || '').trim().slice(0, max);
+            const row = {
+                company_name: text(b.company_name, 200), ncc: text(b.ncc, 40) || null,
+                contact_name: text(b.contact_name, 200), email: text(b.email, 320).toLowerCase(),
+                phone: text(b.phone, 32).replace(/[^\d+ ]/g, '') || null, event_id: b.event_id,
+                category: text(b.category, 100) || null, quantity: Number(b.quantity), message: text(b.message, 2000) || null,
+            };
+            if (row.company_name.length < 2 || row.contact_name.length < 2) return res.status(400).json({ success: false, error: "Indiquez l'entreprise et le nom du contact." });
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.email)) return res.status(400).json({ success: false, error: 'Adresse e-mail invalide.' });
+            if (!Number.isInteger(row.quantity) || row.quantity < 1 || row.quantity > 1000) return res.status(400).json({ success: false, error: 'Nombre de billets entre 1 et 1000.' });
+            if (!isUuid(row.event_id)) return res.status(400).json({ success: false, error: 'Choisissez un événement.' });
+            const { data: event } = await supabase.from('events').select('id, title, status, date').eq('id', row.event_id).maybeSingle();
+            if (!event || event.status !== 'published' || (event.date && new Date(event.date) < new Date())) {
+                return res.status(400).json({ success: false, error: "Cet événement n'est pas en vente." });
+            }
+            const { error } = await supabase.from('business_requests').insert(row);
+            if (error) throw error;
+            enqueueEmail('support@babipass.com', `Babipass Business : demande de ${row.company_name} (${row.quantity} billets)`,
+                `<p><b>${esc(row.company_name)}</b> (NCC ${esc(row.ncc || '-')}) demande <b>${row.quantity} billets</b> pour <b>${esc(event.title)}</b>.</p>` +
+                `<p>Contact : ${esc(row.contact_name)}, ${esc(row.email)}, ${esc(row.phone || '-')}<br>Catégorie : ${esc(row.category || '-')}</p>` +
+                `<p>${esc(row.message || '')}</p><p>À traiter dans l'admin, onglet « Entreprises ».</p>`)
+                .catch(e => console.warn('[Business] E-mail support non envoyé:', e.message));
+            return res.json({ success: true });
+        } catch (err) {
+            console.error('[Business] Demande non enregistrée:', err.message);
+            return res.status(500).json({ success: false, error: 'Demande non enregistrée. Réessayez ou écrivez à support@babipass.com.' });
         }
     });
 
