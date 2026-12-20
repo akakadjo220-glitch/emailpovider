@@ -711,6 +711,7 @@ const OTP_EMAIL_CONTENT = {
     signup: { title: 'Vérification de votre compte', subtitle: 'Babipass', color: 'linear-gradient(135deg,#ea580c 0%,#f59e0b 100%)', intro: () => 'Voici votre code de vérification pour finaliser votre inscription :' },
     reset: { title: 'Réinitialisation du mot de passe', subtitle: 'Babipass', color: 'linear-gradient(135deg,#dc2626 0%,#f97316 100%)', intro: () => 'Une demande de réinitialisation de mot de passe a été effectuée pour votre compte. Saisissez ce code pour choisir un nouveau mot de passe :' },
     ambassador: { title: '🎁 Babipass Ambassadeur', subtitle: "Programme d'Affiliation Officiel", color: 'linear-gradient(135deg,#7c3aed 0%,#4f46e5 100%)', intro: ({ name }) => `Bonjour <strong>${escapeHtml(name || 'Ambassadeur')}</strong>, voici votre code de confirmation pour activer votre compte Ambassadeur :` },
+    admin_login: { title: 'Connexion administrateur', subtitle: 'Babipass – Accès admin', color: 'linear-gradient(135deg,#b91c1c 0%,#f59e0b 100%)', intro: ({ when, ip }) => `Une connexion à l'<strong>espace administrateur</strong> est en cours (${escapeHtml(when)}, adresse IP ${escapeHtml(ip || 'inconnue')}). Saisissez ce code pour la terminer. <strong style="color:#fca5a5;">Si ce n'est pas vous, changez immédiatement votre mot de passe.</strong>` },
     tickets: { title: 'Récupération de Billets', subtitle: 'Babipass – Vos billets en sécurité', color: 'linear-gradient(135deg,#ea580c 0%,#f59e0b 100%)', intro: ({ count, email }) => `Une demande de récupération de <strong style="color:#f97316;">${escapeHtml(count)} billet(s)</strong> a été effectuée pour l'adresse <strong style="color:#f97316;">${escapeHtml(email)}</strong>. Pour confirmer que c'est bien vous, saisissez ce code :` },
 };
 
@@ -1184,15 +1185,19 @@ if (!DIDIT_API_KEY || !DIDIT_WORKFLOW_ID || !DIDIT_WEBHOOK_SECRET) {
 }
 
 /** Utilisateur Supabase authentifié à partir du header Authorization: Bearer <jwt>. */
-// Admin actif, et session validée par le code (aal2) si la double authentification est activée.
-// Le niveau vient du jeton, déjà vérifié par getAuthenticatedUser.
-async function isAdminRequest(req, user) {
-    let aal = 'aal1';
+// Niveau (aal) et session du jeton, déjà vérifié par getAuthenticatedUser.
+function tokenClaims(req) {
     try {
         const token = (req.headers.authorization || '').slice(7);
-        aal = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).aal || 'aal1';
-    } catch { /* jeton illisible : aal1 */ }
-    const { data, error } = await supabase.rpc('admin_check', { p_user: user.id, p_aal: aal });
+        const c = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+        return { aal: c.aal || 'aal1', sessionId: /^[0-9a-f-]{36}$/i.test(c.session_id || '') ? c.session_id : null };
+    } catch { return { aal: 'aal1', sessionId: null }; }
+}
+
+// Admin actif, session validée par le code TOTP (aal2) et par le code e-mail de cette connexion.
+async function isAdminRequest(req, user) {
+    const { aal, sessionId } = tokenClaims(req);
+    const { data, error } = await supabase.rpc('admin_check', { p_user: user.id, p_aal: aal, p_session: sessionId });
     if (error) throw error;
     return data === true;
 }
@@ -1204,6 +1209,56 @@ async function getAuthenticatedUser(req) {
     const { data, error } = await supabase.auth.getUser(token);
     return error ? null : data.user;
 }
+
+// ─── CODE E-MAIL À CHAQUE CONNEXION ADMIN ─────────────────────────────────
+// Après le mot de passe et le code TOTP (aal2), un code à 6 chiffres est envoyé à l'adresse du compte admin.
+// Une fois saisi, la session (claim session_id) est enregistrée dans admin_email_checks : is_admin() et
+// admin_check() l'exigent. Sous /api/auth/ : limité par authLimiter ; essais ratés comptés sur 1 h (verifyOtp).
+async function adminForEmailCode(req, res) {
+    const user = await getAuthenticatedUser(req);
+    const { aal, sessionId } = tokenClaims(req);
+    if (!user || aal !== 'aal2' || !sessionId) {
+        res.status(401).json({ success: false, error: 'Validez d\'abord le code de votre application d\'authentification.' });
+        return null;
+    }
+    const { data: profile } = await supabase.from('profiles').select('role, status').eq('id', user.id).maybeSingle();
+    if (String(profile?.role || '').toUpperCase() !== 'ADMIN' || profile?.status !== 'active' || !user.email) {
+        res.status(403).json({ success: false, error: 'Réservé aux administrateurs.' });
+        return null;
+    }
+    return { user, sessionId, identifier: `admin-login:${user.id}` };
+}
+
+app.post('/api/auth/admin-code/send', async (req, res) => {
+    try {
+        const admin = await adminForEmailCode(req, res);
+        if (!admin) return;
+        const code = await createOtp(admin.identifier, 'admin_login');
+        const when = new Date().toLocaleString('fr-FR', { timeZone: 'Africa/Abidjan' });
+        const sent = await sendOtp({ purpose: 'admin_login', code, email: admin.user.email, context: { when, ip: req.ip } });
+        if (!sent) return res.status(502).json({ success: false, error: "Impossible d'envoyer le code. Réessayez." });
+        return res.json({ success: true });
+    } catch (err) {
+        console.error('[admin-code send]', err);
+        return res.status(500).json({ success: false, error: 'Erreur lors de l\'envoi du code.' });
+    }
+});
+
+app.post('/api/auth/admin-code/verify', async (req, res) => {
+    try {
+        const admin = await adminForEmailCode(req, res);
+        if (!admin) return;
+        const ok = await verifyOtp(admin.identifier, 'admin_login', req.body?.code, { consume: true });
+        if (!ok) return res.status(400).json({ success: false, error: 'Code incorrect ou expiré.' });
+        const { error } = await supabase.from('admin_email_checks')
+            .upsert({ session_id: admin.sessionId, user_id: admin.user.id, verified_at: new Date().toISOString() });
+        if (error) throw error;
+        return res.json({ success: true });
+    } catch (err) {
+        console.error('[admin-code verify]', err);
+        return res.status(500).json({ success: false, error: 'Erreur de vérification.' });
+    }
+});
 
 // ─── DIDIT SESSION CREATION ────────────────────────────────────────────────
 // La session est toujours liée à l'utilisateur connecté (jamais à un user_id fourni).
