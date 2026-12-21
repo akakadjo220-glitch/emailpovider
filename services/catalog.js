@@ -212,7 +212,7 @@ function registerCatalogRoutes(app, { supabase }) {
                 if (e1) throw e1;
                 if (!base) return [];
                 let query = supabase.from('events')
-                    .select('id, slug, title, date, image, price, currency, category, city, country, organizer_id, ticket_types(price)')
+                    .select('id, slug, title, date, image, price, currency, category, city, country, organizer_id, ticket_types(price, promo_price, promo_until)')
                     .eq('status', 'published').neq('id', id).gt('date', new Date().toISOString())
                     .order('date', { ascending: true }).limit(60);
                 if (base.country) query = query.eq('country', base.country);

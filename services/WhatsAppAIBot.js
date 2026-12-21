@@ -188,7 +188,12 @@ async function getBabipassContext() {
         if (tts.length > 0) {
             tts.forEach(tt => {
                 const ttRemaining = (tt.quantity || tt.capacity || 0) - (tt.sold || 0);
-                context += `- ${tt.name} : ${tt.price === 0 ? 'Gratuit' : tt.price + ' FCFA'} (Reste environ ${ttRemaining} unité(s) pour ce tarif)\n`;
+                // Promo en cours (même règle que ticket_type_price en base) : prix promo, réduction et date de fin.
+                const promo = Number(tt.promo_price) > 0 && tt.promo_until && new Date(tt.promo_until) > new Date();
+                const priceText = promo
+                    ? `${tt.promo_price} FCFA en PROMO (-${Math.round((1 - tt.promo_price / tt.price) * 100)} %, prix normal ${tt.price} FCFA) jusqu'au ${new Date(tt.promo_until).toLocaleString('fr-FR', { timeZone: 'Africa/Abidjan', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`
+                    : (Number(tt.price) === 0 ? 'Gratuit' : tt.price + ' FCFA');
+                context += `- ${tt.name} : ${priceText} (Reste environ ${ttRemaining} unité(s) pour ce tarif)\n`;
             });
         } else {
             context += `- Contactez l'organisateur pour les tarifs exacts.\n`;
