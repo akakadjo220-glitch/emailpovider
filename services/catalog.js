@@ -145,7 +145,7 @@ function registerCatalogRoutes(app, { supabase }) {
             const body = await cache.get(`map:${country}`, LIST_TTL_MS, async () => {
                 let query = supabase
                     .from('events')
-                    .select('id, slug, title, date, image, price, currency, category, city, coordinates, ticket_types(price)')
+                    .select('id, slug, title, date, image, price, currency, category, city, coordinates, ticket_types(price, promo_price, promo_until)')
                     .eq('status', 'published')
                     .not('coordinates', 'is', null)
                     .order('date', { ascending: true })
