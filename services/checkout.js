@@ -43,6 +43,9 @@ const CHECKOUT_ERRORS = {
     VENUE_CAPACITY_REQUIRED: "Indiquez d'abord la capacité autorisée du lieu (Modifier l'événement → Billets) avant d'imprimer des billets physiques.",
     PHYSICAL_QUOTA_EXCEEDED: "Plus assez de places dans cette catégorie : billets en ligne et physiques ensemble ne peuvent pas dépasser la quantité prévue. Réduisez le lot ou augmentez la catégorie (dans la limite de la capacité du lieu).",
     POS_CREDIT_EXHAUSTED: "Crédit guichet épuisé : l'organisateur doit recharger son crédit pour continuer les ventes en espèces.",
+    FREE_ONLINE_ONLY: 'Les billets de cet événement gratuit se prennent en ligne, sur la page de l\'événement.',
+    FREE_NOT_ENABLED: "Le prix de ce billet n'est pas encore fixé par l'organisateur.",
+    FREE_CREDIT_EXHAUSTED: "Les inscriptions sont en pause pour le moment. Réessayez plus tard ou contactez l'organisateur.",
     AGENT_NOT_POS: "Ce compte agent n'est pas autorisé à vendre au guichet.",
     AGENT_WRONG_EVENT: "Cet événement n'est pas attribué à votre guichet.",
     CASH_SALE_NOT_FOUND: 'Vente introuvable.',
@@ -54,7 +57,7 @@ const CHECKOUT_ERRORS = {
     PENDING_LIMIT: 'Vous avez déjà 3 commandes en attente de paiement pour cet événement. Terminez-en une ou réessayez dans quelques minutes.',
 };
 
-function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit, admission, metrics, getAuthenticatedUser, onJekoTransfer }) {
+function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit, admission, metrics, getAuthenticatedUser, onJekoTransfer, createOtp, sendOtp, verifyOtp }) {
     if (TEST_PAYMENTS_ENABLED) {
         console.warn('🚨🚨 ALLOW_TEST_PAYMENTS=true : le faux opérateur « loadtest » émet des billets SANS paiement. Ne JAMAIS activer en production. 🚨🚨');
     }
@@ -118,7 +121,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
         const code = Object.keys(CHECKOUT_ERRORS).find(k => message.includes(k));
         if (!code) return null;
         const status = code === 'PENDING_LIMIT' ? 429
-            : ['SOLD_OUT', 'PHYSICAL_QUOTA_EXCEEDED', 'INSTALLMENT_PENDING', 'POS_CREDIT_EXHAUSTED'].includes(code) || code.startsWith('CASH_SALE_') ? 409
+            : ['SOLD_OUT', 'PHYSICAL_QUOTA_EXCEEDED', 'INSTALLMENT_PENDING', 'POS_CREDIT_EXHAUSTED', 'FREE_CREDIT_EXHAUSTED'].includes(code) || code.startsWith('CASH_SALE_') ? 409
             : ['NOT_EVENT_ORGANIZER', 'AGENT_NOT_POS', 'AGENT_WRONG_EVENT'].includes(code) ? 403 : 400;
         return { status, error: CHECKOUT_ERRORS[code], code };
     }
@@ -623,7 +626,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                     const many = tickets.length > 1;
                     await enqueueEmail(order.buyer_email, many ? `🎟️ Vos ${tickets.length} billets pour ${event.title}` : `🎟️ Votre billet pour ${event.title}`, ticketEmailHtml({
                         greetingName: buyerFirst,
-                        intro: many ? `Merci pour votre achat ! Voici vos ${tickets.length} billets pour ${event.title}.` : `Merci pour votre achat ! Voici votre billet pour ${event.title}.`,
+                        intro: `Merci pour votre ${order.provider === 'free' ? 'inscription' : 'achat'} ! Voici ${many ? `vos ${tickets.length} billets` : 'votre billet'} pour ${event.title}.`,
                         eventTitle: event.title, eventDate, location,
                         tickets: ticketVars.map(v => ({ ticketType: v.ticketType, holder: v.holderName, ticketRef: v.ticketRef, qrUrl: v.qrUrl })),
                     }));
@@ -839,6 +842,115 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
         } catch (err) {
             console.error('[Checkout] Création de commande échouée:', err);
             return res.status(500).json({ success: false, error: 'Impossible de créer la commande.' });
+        }
+    });
+
+    // ─── Événement gratuit : code WhatsApp / e-mail, puis billets ────────
+    /** Contact du participant, ou { error }. Le code et la limite par personne portent sur lui. */
+    function freeContact(buyer = {}) {
+        if (buyer.contact_method === 'wa') {
+            const phone = String(buyer.phone || '').replace(/\D/g, '');
+            return /^\d{8,15}$/.test(phone) ? { method: 'wa', phone, id: phone } : { error: 'Numéro WhatsApp invalide.' };
+        }
+        const email = String(buyer.email || '').trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: 'Adresse email invalide.' };
+        // « moi+1@… », « moi+2@… » arrivent dans la même boîte : la limite par personne serait contournée.
+        if (email.split('@')[0].includes('+')) return { error: 'Indiquez votre adresse e-mail sans le signe « + ».' };
+        return { method: 'email', email, id: email };
+    }
+    console.assert(freeContact({ contact_method: 'wa', phone: '+225 07 00 00 00 01' }).id === '2250700000001'
+        && freeContact({ email: 'A@b.ci' }).id === 'a@b.ci' && freeContact({ email: 'a+1@b.ci' }).error && freeContact({ contact_method: 'wa' }).error, 'freeContact');
+
+    // Chaque code WhatsApp est facturé par Meta : 3 codes par contact en 15 minutes.
+    const freeCodeLimiter = rateLimit({
+        prefix: 'free-code',
+        windowMs: 15 * 60 * 1000,
+        max: 3,
+        keyGenerator: req => String(freeContact(req.body?.buyer).id || 'invalide'),
+        message: { success: false, error: 'Trop de codes demandés. Réessayez dans 15 minutes.' },
+        standardHeaders: true,
+        legacyHeaders: false,
+    });
+
+    // Et par connexion : sans cela, un robot enverrait des codes à des milliers de numéros.
+    const freeCodeIpLimiter = rateLimit({
+        prefix: 'free-code-ip',
+        windowMs: 15 * 60 * 1000,
+        max: 100,
+        message: { success: false, error: 'Trop de codes demandés depuis cette connexion. Réessayez dans 15 minutes.' },
+        standardHeaders: true,
+        legacyHeaders: false,
+    });
+
+    /** POST /api/free/code { event_id, buyer: { contact_method, email?, phone? } } */
+    app.post('/api/free/code', freeCodeIpLimiter, freeCodeLimiter, async (req, res) => {
+        try {
+            const contact = freeContact(req.body?.buyer);
+            if (contact.error) return res.status(400).json({ success: false, error: contact.error });
+            if (!isUuid(req.body?.event_id)) return res.status(400).json({ success: false, error: 'Événement invalide.' });
+            const { data: event, error } = await supabase.from('events')
+                .select('title, organizer_id, commission_rate, is_free, status').eq('id', req.body.event_id).maybeSingle();
+            if (error) throw error;
+            if (!event?.is_free || event.status !== 'published') {
+                return res.status(400).json({ success: false, error: CHECKOUT_ERRORS.EVENT_NOT_ON_SALE });
+            }
+            // Pas de code (payant sur WhatsApp) si l'organisateur n'a plus de crédit.
+            const [{ data: unit, error: uErr }, { data: available, error: aErr }] = await Promise.all([
+                supabase.rpc('free_ticket_unit', { p_rate: event.commission_rate }),
+                supabase.rpc('free_credit_available', { p_organizer_id: event.organizer_id }),
+            ]);
+            if (uErr || aErr) throw uErr || aErr;
+            if (Number(available) < Number(unit)) {
+                return res.status(409).json({ success: false, error: CHECKOUT_ERRORS.FREE_CREDIT_EXHAUSTED, code: 'FREE_CREDIT_EXHAUSTED' });
+            }
+            const code = await createOtp(contact.id, 'free');
+            const sent = await sendOtp({ purpose: 'free', code, email: contact.email, phone: contact.phone, context: { title: event.title } });
+            if (!sent) return res.status(502).json({ success: false, error: "Impossible d'envoyer le code. Réessayez." });
+            return res.json({ success: true });
+        } catch (err) {
+            console.error('[Gratuit] Envoi du code échoué:', err.message);
+            return res.status(500).json({ success: false, error: "Impossible d'envoyer le code." });
+        }
+    });
+
+    /** POST /api/free/orders { event_id, items: {ticketTypeId: qty}, buyer, code, buyer_location? } */
+    app.post('/api/free/orders', checkoutLimiter, async (req, res) => {
+        try {
+            const { event_id, items, buyer = {}, code } = req.body || {};
+            const contact = freeContact(buyer);
+            if (contact.error) return res.status(400).json({ success: false, error: contact.error });
+            const itemList = Object.entries(items && typeof items === 'object' ? items : {})
+                .map(([id, qty]) => ({ id, qty: Number(qty) })).filter(i => i.qty > 0);
+            if (!isUuid(event_id) || itemList.length === 0 || itemList.some(i => !isUuid(i.id) || !Number.isInteger(i.qty))) {
+                return res.status(400).json({ success: false, error: 'Commande invalide.' });
+            }
+            // Le code n'est consommé qu'une fois les billets émis : un refus (complet, limite) n'en demande pas un autre.
+            if (!(await verifyOtp(contact.id, 'free', code))) {
+                return res.status(400).json({ success: false, error: 'Code incorrect ou expiré.', code: 'BAD_CODE' });
+            }
+            const claim = async () => {
+                const { data: order, error } = await supabase.rpc('claim_free_tickets', {
+                    p_event_id: event_id,
+                    p_items: itemList,
+                    p_buyer: { name: String(buyer.name || '').slice(0, 200) || null, email: contact.email || null, phone: contact.phone || null, contact_method: contact.method },
+                    p_buyer_location: cleanBuyerLocation(req.body?.buyer_location),
+                });
+                if (error) {
+                    const mapped = mapSqlError(error);
+                    metrics?.inc('checkout_rejected_total', { code: mapped?.code || 'error' });
+                    if (mapped) return res.status(mapped.status).json({ success: false, error: mapped.error, code: mapped.code, retry_after: mapped.retryAfter });
+                    throw error;
+                }
+                metrics?.inc('orders_created_total', { kind: 'tickets', provider: 'free' });
+                await verifyOtp(contact.id, 'free', code, { consume: true });
+                await recordCheckout(order.id, req.body?.terms_version, null, req.body?.source);
+                notifyBuyer(order, await loadTickets(order));
+                return res.status(201).json({ success: true, order: orderBody(order, 'free'), payment: { paid: true } });
+            };
+            return await (admission ? admission.guard(res, event_id, claim) : claim());
+        } catch (err) {
+            console.error('[Gratuit] Billets non émis:', err.message);
+            return res.status(500).json({ success: false, error: "Impossible d'émettre les billets." });
         }
     });
 

@@ -581,7 +581,7 @@ const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 const OTP_ATTEMPTS_WINDOW_MS = 60 * 60 * 1000;
 const OTP_PEPPER = process.env.OTP_PEPPER || SUPABASE_SERVICE_ROLE_KEY;
-const OTP_PURPOSES = ['signup', 'reset', 'ambassador', 'tickets'];
+const OTP_PURPOSES = ['signup', 'reset', 'ambassador', 'tickets', 'free'];
 
 function normalizeIdentifier(value) {
     return String(value || '').trim().toLowerCase().replace(/\s/g, '');
@@ -712,6 +712,7 @@ const OTP_EMAIL_CONTENT = {
     reset: { title: 'Réinitialisation du mot de passe', subtitle: 'Babipass', color: 'linear-gradient(135deg,#dc2626 0%,#f97316 100%)', intro: () => 'Une demande de réinitialisation de mot de passe a été effectuée pour votre compte. Saisissez ce code pour choisir un nouveau mot de passe :' },
     ambassador: { title: '🎁 Babipass Ambassadeur', subtitle: "Programme d'Affiliation Officiel", color: 'linear-gradient(135deg,#7c3aed 0%,#4f46e5 100%)', intro: ({ name }) => `Bonjour <strong>${escapeHtml(name || 'Ambassadeur')}</strong>, voici votre code de confirmation pour activer votre compte Ambassadeur :` },
     admin_login: { title: 'Connexion administrateur', subtitle: 'Babipass – Accès admin', color: 'linear-gradient(135deg,#b91c1c 0%,#f59e0b 100%)', intro: ({ when, ip }) => `Une connexion à l'<strong>espace administrateur</strong> est en cours (${escapeHtml(when)}, adresse IP ${escapeHtml(ip || 'inconnue')}). Saisissez ce code pour la terminer. <strong style="color:#fca5a5;">Si ce n'est pas vous, changez immédiatement votre mot de passe.</strong>` },
+    free: { title: 'Vos billets gratuits', subtitle: 'Babipass', color: 'linear-gradient(135deg,#059669 0%,#14b8a6 100%)', intro: ({ title }) => `Voici votre code pour confirmer vos billets gratuits pour <strong style="color:#f97316;">${escapeHtml(title)}</strong> :` },
     tickets: { title: 'Récupération de Billets', subtitle: 'Babipass – Vos billets en sécurité', color: 'linear-gradient(135deg,#ea580c 0%,#f59e0b 100%)', intro: ({ count, email }) => `Une demande de récupération de <strong style="color:#f97316;">${escapeHtml(count)} billet(s)</strong> a été effectuée pour l'adresse <strong style="color:#f97316;">${escapeHtml(email)}</strong>. Pour confirmer que c'est bien vous, saisissez ce code :` },
 };
 
@@ -719,6 +720,7 @@ const OTP_WA_MESSAGE = {
     signup: code => `🔐 *Babipass - Code de vérification*\n\nVotre code OTP est : *${code}*\n\nCe code expire dans 10 minutes. Ne le partagez jamais.`,
     reset: code => `🔐 *Babipass - Réinitialisation du mot de passe*\n\nVotre code est : *${code}*\n\nCe code expire dans 10 minutes. Si vous n'êtes pas à l'origine de cette demande, ignorez ce message.`,
     ambassador: code => `🔐 *Babipass Ambassadeur*\n\nVotre code d'activation est : *${code}*\n\nValable 10 minutes.`,
+    free: (code, { title }) => `🔐 *Babipass*\n\nVotre code pour confirmer vos billets gratuits (${title}) : *${code}*\n\nValable 10 minutes.`,
     tickets: (code, { count }) => `🔐 *Code de Sécurité Babipass*\n\nQuelqu'un tente de récupérer vos ${count} billets.\n\nVotre code de vérification est : *${code}*\n\nValable 10 minutes.`,
 };
 
@@ -734,8 +736,8 @@ async function sendOtp({ purpose, code, email, phone, context = {} }) {
         }));
     }
     // Inscription, mot de passe oublié, ambassadeurs : e-mail uniquement (gratuit).
-    // WhatsApp ne sert plus qu'à la récupération de billets des acheteurs.
-    if (phone && purpose === 'tickets') {
+    // WhatsApp ne sert plus qu'aux billets : récupération et prise de billets gratuits.
+    if (phone && ['tickets', 'free'].includes(purpose)) {
         tasks.push(supabase.from('whatsapp_queue').insert([{ phone, message: OTP_WA_MESSAGE[purpose](code, context), template: 'code_verification', params: [code] }])
             .then(({ error }) => { if (error) throw error; }));
     }
@@ -1144,7 +1146,7 @@ const admission = createAdmission(supabase, metrics);
 // Envois d'argent par Jèko (admin) : avances, reversements, retraits ambassadeurs et collectes.
 const { registerPayoutRoutes } = require('./services/payouts');
 const payouts = registerPayoutRoutes(app, { supabase, getSetting, getAuthenticatedUser, isAdminRequest, rateLimit: sharedRateLimit });
-const checkout = registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit: sharedRateLimit, admission, metrics, getAuthenticatedUser, onJekoTransfer: payouts.handleTransferWebhook });
+const checkout = registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit: sharedRateLimit, admission, metrics, getAuthenticatedUser, onJekoTransfer: payouts.handleTransferWebhook, createOtp, sendOtp, verifyOtp });
 
 // Agents (connexion par jeton signé), scanner et transfert de billet.
 const { registerScannerRoutes } = require('./services/scanner');
