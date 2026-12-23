@@ -12,6 +12,12 @@
 const crypto = require('crypto');
 const { ticketEmailHtml, firstName } = require('./ticketEmail');
 
+// E-mails jetables (Yopmail…). Liste publique CC0 : github.com/disposable-email-domains/disposable-email-domains
+// shortcut: copie du 2026-12-23, à remplacer par la version récente si de nouveaux domaines passent.
+const DISPOSABLE_DOMAINS = new Set(require('fs').readFileSync(require('path').join(__dirname, 'disposableDomains.txt'), 'utf8').split(/\s+/).filter(Boolean));
+/** Vrai aussi pour un sous-domaine (x.yopmail.com). */
+const isDisposable = email => email.split('@')[1].split('.').some((_, i, parts) => DISPOSABLE_DOMAINS.has(parts.slice(i).join('.')));
+
 // Faux opérateur pour les tests de charge : paiement « confirmé » sans argent.
 // N'activer QUE sur un environnement de test (ALLOW_TEST_PAYMENTS=true).
 const TEST_PAYMENTS_ENABLED = process.env.ALLOW_TEST_PAYMENTS === 'true';
@@ -856,17 +862,21 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: 'Adresse email invalide.' };
         // « moi+1@… », « moi+2@… » arrivent dans la même boîte : la limite par personne serait contournée.
         if (email.split('@')[0].includes('+')) return { error: 'Indiquez votre adresse e-mail sans le signe « + ».' };
+        if (isDisposable(email)) return { error: 'Les adresses e-mail jetables ne sont pas acceptées. Utilisez votre adresse habituelle.' };
         return { method: 'email', email, id: email };
     }
     console.assert(freeContact({ contact_method: 'wa', phone: '+225 07 00 00 00 01' }).id === '2250700000001'
-        && freeContact({ email: 'A@b.ci' }).id === 'a@b.ci' && freeContact({ email: 'a+1@b.ci' }).error && freeContact({ contact_method: 'wa' }).error, 'freeContact');
+        && freeContact({ email: 'A@b.ci' }).id === 'a@b.ci' && freeContact({ email: 'a+1@b.ci' }).error
+        && freeContact({ email: 'a@x.YOPMAIL.com' }).error && !freeContact({ email: 'a.b@gmail.com' }).error && freeContact({ contact_method: 'wa' }).error, 'freeContact');
 
     // Chaque code WhatsApp est facturé par Meta : 3 codes par contact en 15 minutes.
     const freeCodeLimiter = rateLimit({
         prefix: 'free-code',
         windowMs: 15 * 60 * 1000,
         max: 3,
-        keyGenerator: req => String(freeContact(req.body?.buyer).id || 'invalide'),
+        // Contact refusé : aucun code ne part, la route répond avec le vrai motif.
+        skip: req => !!freeContact(req.body?.buyer).error,
+        keyGenerator: req => freeContact(req.body?.buyer).id,
         message: { success: false, error: 'Trop de codes demandés. Réessayez dans 15 minutes.' },
         standardHeaders: true,
         legacyHeaders: false,
