@@ -267,6 +267,11 @@ app.post('/api/whatsapp/meta', (req, res) => {
     res.status(200).end(); // Meta renvoie le message si la réponse tarde : on répond d'abord, on traite ensuite.
     for (const entry of req.body?.entry || []) {
         for (const change of entry.changes || []) {
+            for (const s of change.value?.statuses || []) {
+                if (s.status === 'failed' && s.id) {
+                    recordWhatsAppFailure(s).catch(err => console.error('[WhatsApp Meta] Refus non enregistré :', err.message));
+                }
+            }
             for (const msg of change.value?.messages || []) {
                 if (msg.type !== 'text' || !msg.from) continue;
                 handleMetaIncoming(msg.from, String(msg.text?.body || '').trim())
@@ -275,6 +280,20 @@ app.post('/api/whatsapp/meta', (req, res) => {
         }
     }
 });
+
+// Motifs passagers (débit, limite du numéro, panne Meta) : nouvel essai plus tard. Les autres sont définitifs.
+const META_RETRY_CODES = new Set([130429, 131000, 131016, 131048, 131056]);
+
+async function recordWhatsAppFailure(status, retried = false) {
+    const e = status.errors?.[0] || {};
+    const { data: found, error } = await supabase.rpc('whatsapp_delivery_failed', {
+        p_ref: status.id, p_retry: META_RETRY_CODES.has(Number(e.code)),
+        p_error: `Meta ${e.code || '?'} : ${e.error_data?.details || e.title || 'message non livré'}`,
+    });
+    if (error) throw error;
+    // Le refus peut arriver avant que l'envoi soit enregistré : un second essai suffit.
+    if (!found && !retried) setTimeout(() => recordWhatsAppFailure(status, true).catch(err => console.error('[WhatsApp Meta] Refus non enregistré :', err.message)), 5000).unref();
+}
 
 const TICKET_KEYWORD = /^(mon |mes )?(billet|ticket)s?\s*[.!?]*$/i;
 

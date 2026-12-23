@@ -89,8 +89,9 @@ function createWorker({ supabase, getSetting, dispatchWhatsApp, checkout }) {
 
         await mapWithConcurrency(jobs, concurrency, async job => {
             try {
-                await handler(job);
-                const { error: doneErr } = await supabase.rpc('queue_complete', { p_queue: queue, p_id: job.id });
+                const sent = await handler(job);
+                // Identifiant du message chez Meta : relie un refus reçu plus tard par le webhook.
+                const { error: doneErr } = await supabase.rpc('queue_complete', { p_queue: queue, p_id: job.id, p_ref: sent?.messages?.[0]?.id || null });
                 if (doneErr) console.error(`[${queue}] Complétion échouée ${job.id}:`, doneErr.message);
             } catch (sendErr) {
                 const { data: status } = await supabase.rpc('queue_fail', {
