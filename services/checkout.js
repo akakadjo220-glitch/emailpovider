@@ -63,7 +63,7 @@ const CHECKOUT_ERRORS = {
     PENDING_LIMIT: 'Vous avez déjà 3 commandes en attente de paiement pour cet événement. Terminez-en une ou réessayez dans quelques minutes.',
 };
 
-function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit, admission, metrics, getAuthenticatedUser, onJekoTransfer, createOtp, sendOtp, verifyOtp }) {
+function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit, admission, metrics, getAuthenticatedUser, onJekoTransfer, createOtp, sendOtp, verifyOtp, isAdminRequest }) {
     if (TEST_PAYMENTS_ENABLED) {
         console.warn('🚨🚨 ALLOW_TEST_PAYMENTS=true : le faux opérateur « loadtest » émet des billets SANS paiement. Ne JAMAIS activer en production. 🚨🚨');
     }
@@ -515,6 +515,11 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
             // « error » après simple expiration n'est pas définitif : une validation déjà lancée
             // chez l'opérateur peut encore aboutir. La commande expire alors chez nous et reste revérifiée.
             if (data.status === 'error' && !/expired/i.test(String(data.errorReason || ''))) return { state: 'failed' };
+            return { state: 'pending' };
+        },
+
+        // Virement bancaire (Babipass Business) : seul l'admin le confirme, après lecture du relevé.
+        async virement() {
             return { state: 'pending' };
         },
 
@@ -1227,6 +1232,29 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
     });
 
     /**
+     * POST /api/admin/business/transfer-received  { request_id, reference }
+     * L'admin a vu le virement sur le relevé bancaire : la commande est payée et les billets partent.
+     */
+    app.post('/api/admin/business/transfer-received', async (req, res) => {
+        try {
+            const user = await getAuthenticatedUser(req);
+            if (!user) return res.status(401).json({ success: false, error: 'Authentification requise.' });
+            if (!(await isAdminRequest(req, user))) return res.status(403).json({ success: false, error: 'Réservé aux administrateurs.' });
+            if (!isUuid(req.body?.request_id)) return res.status(400).json({ success: false, error: 'Demande invalide.' });
+            const { data, error } = await supabase.rpc('confirm_business_transfer', {
+                p_admin: user.id, p_request_id: req.body.request_id, p_bank_reference: String(req.body.reference || ''),
+            });
+            if (error) throw error;
+            if (!data.ok) return res.status(409).json({ success: false, error: data.error });
+            notifyOrder(data.order_id).catch(err => console.error('[Business] Envoi des billets échoué:', err.message));
+            return res.json({ success: true });
+        } catch (err) {
+            console.error('[Business] Virement non confirmé:', err.message);
+            return res.status(500).json({ success: false, error: 'Virement non confirmé. Rechargez la page avant de réessayer.' });
+        }
+    });
+
+    /**
      * POST /api/checkout/orders/:id/cancel  { token }
      * L'acheteur a fermé la fenêtre Paystack sans payer : places libérées tout de suite
      * (au lieu de 15 min). Paystack est interrogé d'abord : payé → billets ; en cours → on attend.
@@ -1394,6 +1422,8 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                 .from('orders')
                 .select('*')
                 .eq('status', 'pending')
+                // Virements : rien à vérifier avant l'échéance (7 jours), sinon ils occuperaient les 50 places.
+                .or(`provider.neq.virement,expires_at.lt.${new Date().toISOString()}`)
                 .or(`last_checked_at.is.null,last_checked_at.lt.${staleBefore}`)
                 .order('created_at', { ascending: true })
                 .limit(50);

@@ -831,7 +831,7 @@ app.post('/api/auth/otp/verify', async (req, res) => {
 });
 
 /**
- * POST /api/auth/signup { email, code, password, role: 'ORGANIZER'|'AMBASSADOR', name?, phone? }
+ * POST /api/auth/signup { email, code, password, role: 'ORGANIZER'|'AMBASSADOR'|'BUSINESS', name?, phone?, company?, ncc? }
  * Le code à 6 chiffres prouve l'adresse : le compte est créé (ou, s'il était resté « non confirmé »,
  * confirmé) avec la clé admin, puis le profil est créé. Le navigateur se connecte ensuite.
  * Supabase exige la confirmation de l'e-mail : un compte créé par le navigateur restait bloqué.
@@ -839,7 +839,10 @@ app.post('/api/auth/otp/verify', async (req, res) => {
 app.post('/api/auth/signup', async (req, res) => {
     try {
         const email = normalizeIdentifier(req.body.email);
-        const role = req.body.role === 'AMBASSADOR' ? 'AMBASSADOR' : 'ORGANIZER';
+        // Entreprise (Babipass Business) : compte simple (USER) ; son espace s'ouvre avec l'e-mail vérifié, pas avec un rôle.
+        const business = req.body.role === 'BUSINESS';
+        const role = business ? 'USER' : req.body.role === 'AMBASSADOR' ? 'AMBASSADOR' : 'ORGANIZER';
+        const company = String(req.body.company || '').trim().slice(0, 200);
         const purpose = role === 'AMBASSADOR' ? 'ambassador' : 'signup';
         const password = String(req.body.password || '');
         const name = String(req.body.name || '').trim().slice(0, 120);
@@ -851,6 +854,9 @@ app.post('/api/auth/signup', async (req, res) => {
         }
         if (role === 'ORGANIZER' && phone.replace(/\D/g, '').length < 8) {
             return res.status(400).json({ success: false, error: 'Indiquez un numéro de téléphone pour être contacté.' });
+        }
+        if (business && (company.length < 2 || name.length < 2)) {
+            return res.status(400).json({ success: false, error: "Indiquez l'entreprise et le nom du contact." });
         }
         if (!(await verifyOtp(email, purpose, req.body.code, { consume: true }))) {
             return res.status(400).json({ success: false, error: 'Code incorrect ou expiré.' });
@@ -874,6 +880,7 @@ app.post('/api/auth/signup', async (req, res) => {
         }
 
         const profile = { id: userId, email, role, name: name || email.split('@')[0], phone: phone || null };
+        if (business) Object.assign(profile, { company, ncc: String(req.body.ncc || '').trim().slice(0, 40) || null });
         if (role === 'ORGANIZER') profile.status = 'pending'; // l'organisateur doit être approuvé
         // Pays de l'organisateur : il y crée ses événements (les autres pays sont accordés par l'admin).
         if (role === 'ORGANIZER' && country) {
@@ -1165,11 +1172,11 @@ const admission = createAdmission(supabase, metrics);
 // Envois d'argent par Jèko (admin) : avances, reversements, retraits ambassadeurs et collectes.
 const { registerPayoutRoutes } = require('./services/payouts');
 const payouts = registerPayoutRoutes(app, { supabase, getSetting, getAuthenticatedUser, isAdminRequest, rateLimit: sharedRateLimit });
-const checkout = registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit: sharedRateLimit, admission, metrics, getAuthenticatedUser, onJekoTransfer: payouts.handleTransferWebhook, createOtp, sendOtp, verifyOtp });
+const checkout = registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateLimit: sharedRateLimit, admission, metrics, getAuthenticatedUser, onJekoTransfer: payouts.handleTransferWebhook, createOtp, sendOtp, verifyOtp, isAdminRequest });
 
 // Agents (connexion par jeton signé), scanner et transfert de billet.
 const { registerScannerRoutes } = require('./services/scanner');
-registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit: sharedRateLimit, checkout, readWalletToken, verifyOtp, normalizeIdentifier });
+registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit: sharedRateLimit, checkout, readWalletToken, verifyOtp, normalizeIdentifier, getAuthenticatedUser });
 
 // Catalogue public cacheable (liste, carte, page événement).
 const { registerCatalogRoutes } = require('./services/catalog');

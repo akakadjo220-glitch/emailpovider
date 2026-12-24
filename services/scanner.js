@@ -14,7 +14,7 @@ const AGENT_TOKEN_TTL_S = 12 * 60 * 60;
 const MAX_SYNC_BATCH = 500;
 const escapeHtml = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkout, readWalletToken, verifyOtp, normalizeIdentifier }) {
+function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkout, readWalletToken, verifyOtp, normalizeIdentifier, getAuthenticatedUser }) {
     const TOKEN_SECRET = process.env.AGENT_TOKEN_SECRET
         || crypto.createHash('sha256').update(`agent-token:${process.env.SUPABASE_SERVICE_ROLE_KEY}`).digest('hex');
 
@@ -223,6 +223,61 @@ function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkou
 
     // ─── Transfert de billet ─────────────────────────────────────────────
 
+    /** Textes de l'événement et du QR pour annoncer un billet transféré. */
+    async function transferredTicketInfo(eventId, ticketType) {
+        const typeId = /^[0-9a-f-]{36}$/i.test(ticketType || '') ? ticketType : null;
+        const [{ data: event }, { data: type }] = await Promise.all([
+            supabase.from('events').select('title, date, location, city').eq('id', eventId).maybeSingle(),
+            typeId ? supabase.from('ticket_types').select('name').eq('id', typeId).maybeSingle() : Promise.resolve({ data: null }),
+        ]);
+        return {
+            eventTitle: event?.title || 'votre événement',
+            eventDate: event?.date ? new Date(event.date).toLocaleString('fr-FR', { timeZone: 'Africa/Abidjan', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '',
+            location: [event?.location, event?.city].filter(Boolean).join(', '),
+            ticketType: type?.name || (typeId ? 'Standard' : ticketType) || 'Standard',
+        };
+    }
+    const ticketQrUrl = id => `${(process.env.PUBLIC_API_URL || '').replace(/\/$/, '')}/api/public/qr?s=480&d=${encodeURIComponent(id)}`;
+    const sendTransferredTicketEmail = (from, info, { id, name, email }) =>
+        enqueueEmail(email, `🎟️ ${from} un billet : ${info.eventTitle}`, ticketEmailHtml({
+            greetingName: firstName(name),
+            intro: `${from} un billet à votre nom pour ${info.eventTitle}.`,
+            eventTitle: info.eventTitle, eventDate: info.eventDate, location: info.location,
+            tickets: [{ ticketType: info.ticketType, holder: name, ticketRef: id, qrUrl: ticketQrUrl(id) }],
+        }));
+
+    /**
+     * POST /api/business/distribute { request_id, people: [{ name, email }] } (compte entreprise connecté)
+     * Donne un billet à chaque personne, tout ou rien (business_distribute), puis envoie les e-mails.
+     */
+    app.post('/api/business/distribute', transferLimiter, async (req, res) => {
+        try {
+            const user = await getAuthenticatedUser(req);
+            if (!user) return res.status(401).json({ success: false, error: 'Reconnectez-vous à votre espace.' });
+            if (!/^[0-9a-f-]{36}$/i.test(req.body?.request_id || '')) return res.status(400).json({ success: false, error: 'Demande invalide.' });
+            const { data, error } = await supabase.rpc('business_distribute', { p_user: user.id, p_request_id: req.body.request_id, p_people: req.body.people ?? null });
+            if (error) throw error;
+            if (!data.ok) return res.status(400).json({ success: false, error: data.error });
+
+            // Les billets sont déjà à leur nom : un e-mail en échec est signalé, le billet reste visible dans « Mes billets ».
+            const failed = [];
+            const infos = new Map();
+            for (const t of data.sent) {
+                try {
+                    if (!infos.has(t.ticket_type)) infos.set(t.ticket_type, await transferredTicketInfo(data.event_id, t.ticket_type));
+                    await sendTransferredTicketEmail(`${data.company} vous a transféré`, infos.get(t.ticket_type), t);
+                } catch (mailErr) {
+                    console.error('[Business] E-mail de billet non envoyé:', mailErr.message);
+                    failed.push(t.name);
+                }
+            }
+            return res.json({ success: true, sent: data.sent.length, skipped: data.skipped, failed });
+        } catch (err) {
+            console.error('[Business] Distribution échouée:', err.message);
+            return res.status(500).json({ success: false, error: 'Distribution interrompue. Rechargez la page pour voir les billets déjà donnés.' });
+        }
+    });
+
     /**
      * POST /api/tickets/transfer { ticket_id, owner_contact, recipient_name, recipient_contact, channel: 'email'|'wa' }
      * Le détenteur du billet (sa référence + l'e-mail ou le numéro auquel il est lié) le cède ; l'ancien
@@ -268,17 +323,10 @@ function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkou
             if (!data?.success) return res.status(400).json({ success: false, error: data?.error || 'Transfert impossible.' });
 
             const newId = data.new_ticket_id;
-            const typeId = /^[0-9a-f-]{36}$/i.test(data.ticket_type || '') ? data.ticket_type : null;
-            const [{ data: event }, { data: type }] = await Promise.all([
-                supabase.from('events').select('title, date, location, city').eq('id', data.event_id).maybeSingle(),
-                typeId ? supabase.from('ticket_types').select('name').eq('id', typeId).maybeSingle() : Promise.resolve({ data: null }),
-            ]);
-            const eventTitle = event?.title || 'votre événement';
-            const eventDate = event?.date ? new Date(event.date).toLocaleString('fr-FR', { timeZone: 'Africa/Abidjan', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-            const location = [event?.location, event?.city].filter(Boolean).join(', ');
-            const ticketType = type?.name || (typeId ? 'Standard' : data.ticket_type) || 'Standard';
+            const info = await transferredTicketInfo(data.event_id, data.ticket_type);
+            const { eventTitle, eventDate, location, ticketType } = info;
             const from = data.from_name ? `${data.from_name} vous a transféré` : 'Vous avez reçu';
-            const qrUrl = `${(process.env.PUBLIC_API_URL || '').replace(/\/$/, '')}/api/public/qr?s=480&d=${encodeURIComponent(newId)}`;
+            const qrUrl = ticketQrUrl(newId);
             const message = `🎟️ *Nouveau billet Babipass*\n\nBonjour ${firstName(name)} !\n${from} un billet à votre nom :\n\n*${eventTitle}*\n📅 ${eventDate}\n📍 ${location}\n🏷️ ${ticketType}\n👤 ${name}\nRéf. ${newId}\n\nPrésentez ce QR code à l'entrée.\nTous vos billets : https://babipass.com/tickets\n\n_Babipass_`;
 
             try {
@@ -291,11 +339,7 @@ function registerScannerRoutes(app, { supabase, enqueueEmail, rateLimit, checkou
                     }]);
                     if (waError) throw waError;
                 } else {
-                    await enqueueEmail(contact, `🎟️ ${from} un billet : ${eventTitle}`, ticketEmailHtml({
-                        greetingName: firstName(name),
-                        intro: `${from} un billet à votre nom pour ${eventTitle}.`,
-                        eventTitle, eventDate, location, tickets: [{ ticketType, holder: name, ticketRef: newId, qrUrl }],
-                    }));
+                    await sendTransferredTicketEmail(from, info, { id: newId, name, email: contact });
                 }
                 // L'ancien titulaire est prévenu (e-mail) : un transfert qu'il n'a pas fait se voit tout de suite.
                 if (owner.includes('@')) {
