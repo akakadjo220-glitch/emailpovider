@@ -787,9 +787,12 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                 return res.status(400).json({ success: false, error: 'Commande invalide.' });
             }
             if (!creditOnly && await providerUnavailable(res, provider)) return;
+            const businessCode = /^[A-Za-z0-9]{8,32}$/.test(String(business_code || '')) ? String(business_code) : null;
             const itemList = Object.entries(items)
                 .map(([id, qty]) => ({ id, qty: Number(qty) }))
-                .filter(i => i.qty > 0);
+                .filter(i => i.qty > 0)
+                // create_order accepte 50 places par ligne : achat entreprise au-delà, deux lignes (comme par virement).
+                .flatMap(i => (businessCode && i.qty > 50 ? [{ ...i, qty: 50 }, { ...i, qty: i.qty - 50 }] : [i]));
             if (itemList.length === 0 || itemList.some(i => !isUuid(i.id) || !Number.isInteger(i.qty))) {
                 return res.status(400).json({ success: false, error: 'Panier invalide.' });
             }
@@ -821,7 +824,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                     // payer_phone : numéro Mobile Money qui paie, compté dans la limite par acheteur.
                     p_buyer: { name: String(buyer.name || '').slice(0, 200) || null, email, phone, contact_method: contactMethod, payer_phone: paymentInput.phone || null,
                         // Lien Babipass Business : vérifié en base (demande validée, cet événement, une seule fois).
-                        business_code: /^[A-Za-z0-9]{8,32}$/.test(String(business_code || '')) ? String(business_code) : null },
+                        business_code: businessCode },
                     p_referral_code: referral_code ? String(referral_code).slice(0, 64) : null,
                     p_buyer_location: cleanBuyerLocation(buyer_location),
                     p_ttl_minutes: ORDER_TTL_MINUTES,
