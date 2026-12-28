@@ -199,7 +199,7 @@ async function getBabipassContext() {
             context += `- Contactez l'organisateur pour les tarifs exacts.\n`;
         }
         const linkPath = e.slug ? e.slug : e.id;
-        context += `Lien exact pour réservation : https://babipass.com/event/${linkPath}\n\n`;
+        context += `Lien exact pour cet événement : https://babipass.com/event/${linkPath}\n\n`;
     });
 
     return context;
