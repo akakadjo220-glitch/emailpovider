@@ -99,7 +99,7 @@ function registerCatalogRoutes(app, { supabase }) {
             const body = await cache.get(key, LIST_TTL_MS, async () => {
                 let query = supabase
                     .from('events')
-                    .select(`${PUBLIC_EVENT_COLUMNS}, ticket_types(*)`, { count: 'exact' })
+                    .select(`${PUBLIC_EVENT_COLUMNS}, ticket_types(*), tournaments(slug)`, { count: 'exact' })
                     .eq('status', 'published');
                 if (country !== 'Global') query = query.eq('country', country);
                 if (category !== 'Tous') query = query.eq('category', category);

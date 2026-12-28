@@ -52,6 +52,8 @@ const CHECKOUT_ERRORS = {
     FREE_ONLINE_ONLY: 'Les billets de cet événement gratuit se prennent en ligne, sur la page de l\'événement.',
     FREE_NOT_ENABLED: "Le prix de ce billet n'est pas encore fixé par l'organisateur.",
     FREE_CREDIT_EXHAUSTED: "Les inscriptions sont en pause pour le moment. Réessayez plus tard ou contactez l'organisateur.",
+    OFFER_CREDIT_EXHAUSTED: 'Solde et crédit insuffisants pour la commission de ces billets. Rechargez votre crédit dans « Équipe & guichets ».',
+    OFFER_FREE_EVENT: "Cet événement est déjà gratuit : partagez simplement son lien.",
     AGENT_NOT_POS: "Ce compte agent n'est pas autorisé à vendre au guichet.",
     AGENT_WRONG_EVENT: "Cet événement n'est pas attribué à votre guichet.",
     CASH_SALE_NOT_FOUND: 'Vente introuvable.',
@@ -599,12 +601,14 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
     async function notifyBuyer(order, tickets) {
         try {
             const { data: event } = await supabase
-                .from('events').select('title, date, location, city').eq('id', order.event_id).maybeSingle();
+                .from('events').select('title, date, location, city, organizer_name').eq('id', order.event_id).maybeSingle();
             if (!event || order.payment_mode !== 'full') return;
             const eventDate = new Date(event.date).toLocaleString('fr-FR', { timeZone: 'Africa/Abidjan', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
             const location = [event.location, event.city].filter(Boolean).join(', ');
             const typeNames = Object.fromEntries((order.items || []).map(i => [i.ticket_type_id, i.name]));
             const buyerFirst = firstName(order.buyer_name);
+            // Billets offerts par l'organisateur : ni « achat » ni « inscription ».
+            const offeredBy = order.meta?.offer_kind ? `${event.organizer_name || "L'organisateur"} vous a offert` : null;
             if (order.contact_method === 'email' && order.buyer_email) {
                 const ticketVars = tickets.map(ticket => ({
                     eventTitle: event.title,
@@ -619,7 +623,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                 }));
                 // Modèle enregistré par l'admin s'il existe (un billet par e-mail), sinon un seul e-mail Babipass pour toute la commande.
                 const templates = await getSetting('email_templates');
-                const template = Array.isArray(templates)
+                const template = !offeredBy && Array.isArray(templates)
                     ? templates.find(t => t.id === 'ticket_purchase' && t.is_active !== false)
                     : null;
                 if (template) {
@@ -635,9 +639,11 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
                     }
                 } else if (ticketVars.length) {
                     const many = tickets.length > 1;
-                    await enqueueEmail(order.buyer_email, many ? `🎟️ Vos ${tickets.length} billets pour ${event.title}` : `🎟️ Votre billet pour ${event.title}`, ticketEmailHtml({
+                    await enqueueEmail(order.buyer_email, offeredBy ? `🎟️ ${offeredBy} ${many ? `${tickets.length} billets` : 'un billet'} : ${event.title}` : many ? `🎟️ Vos ${tickets.length} billets pour ${event.title}` : `🎟️ Votre billet pour ${event.title}`, ticketEmailHtml({
                         greetingName: buyerFirst,
-                        intro: `Merci pour votre ${order.provider === 'free' ? 'inscription' : 'achat'} ! Voici ${many ? `vos ${tickets.length} billets` : 'votre billet'} pour ${event.title}.`,
+                        intro: offeredBy
+                            ? `${offeredBy} ${many ? `${tickets.length} billets` : 'un billet'} pour ${event.title}.${many ? ' Pour les donner à vos invités, ouvrez babipass.com/tickets avec cette adresse e-mail.' : ''}`
+                            : `Merci pour votre ${order.provider === 'free' ? 'inscription' : 'achat'} ! Voici ${many ? `vos ${tickets.length} billets` : 'votre billet'} pour ${event.title}.`,
                         eventTitle: event.title, eventDate, location,
                         tickets: ticketVars.map(v => ({ ticketType: v.ticketType, holder: v.holderName, ticketRef: v.ticketRef, qrUrl: v.qrUrl })),
                     }));
@@ -647,12 +653,14 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
             if (order.contact_method === 'wa' && order.buyer_phone) {
                 const rows = tickets.map((ticket, i) => ({
                     phone: order.buyer_phone,
-                    message: `🎉 Merci ${buyerFirst} pour votre achat !\n\n🎟️ *${event.title}*${tickets.length > 1 ? ` · billet ${i + 1}/${tickets.length}` : ''}\n📅 ${eventDate}\n📍 ${location}\n🏷️ ${typeNames[ticket.ticket_type] || 'Standard'}${ticket.guest_name ? `\n👤 ${ticket.guest_name}` : ''}\nRéf. ${ticket.id}\n\nPrésentez ce QR code à l'entrée. Tous vos billets : https://babipass.com/tickets\n\n_Babipass_`,
+                    message: `${offeredBy ? `🎁 Bonjour ${buyerFirst}, ${offeredBy} un billet !` : `🎉 Merci ${buyerFirst} pour votre achat !`}\n\n🎟️ *${event.title}*${tickets.length > 1 ? ` · billet ${i + 1}/${tickets.length}` : ''}\n📅 ${eventDate}\n📍 ${location}\n🏷️ ${typeNames[ticket.ticket_type] || 'Standard'}${ticket.guest_name ? `\n👤 ${ticket.guest_name}` : ''}\nRéf. ${ticket.id}\n\nPrésentez ce QR code à l'entrée. Tous vos billets : https://babipass.com/tickets\n\n_Babipass_`,
                     media_url: `${PUBLIC_API_URL}/api/public/qr?s=480&d=${encodeURIComponent(ticket.qr_code)}`,
                     // Modèle Meta « billet_achat » : prénom, événement, date, lieu, catégorie, référence.
-                    template: 'billet_achat',
+                    // Offert : « billet_transfert », dont la 2e valeur dit qui donne le billet (« X vous a offert »).
+                    template: offeredBy ? 'billet_transfert' : 'billet_achat',
                     params: [
                         buyerFirst,
+                        ...(offeredBy ? [offeredBy] : []),
                         `${event.title}${tickets.length > 1 ? ` · billet ${i + 1}/${tickets.length}` : ''}`,
                         eventDate,
                         location,
@@ -1062,6 +1070,53 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
         }
         return user;
     }
+
+    /**
+     * POST /api/organizer/offers { event_id, ticket_type_id, kind, people: [{ name, email|phone, qty }], request_id }
+     * Billets offerts par l'organisateur : commission prélevée en base (offer_tickets), puis un envoi par contact.
+     */
+    app.post('/api/organizer/offers', checkoutLimiter, async (req, res) => {
+        try {
+            const user = await requireOrganizer(req, res);
+            if (!user) return;
+            const { event_id, ticket_type_id, kind, request_id } = req.body;
+            const people = (Array.isArray(req.body.people) ? req.body.people : []).slice(0, 101).map(p => {
+                const email = String(p?.email || '').trim().toLowerCase();
+                const phone = String(p?.phone || '').replace(/\D/g, '');
+                return { name: String(p?.name || '').trim().slice(0, 200), qty: Number(p?.qty), ...(email ? { email } : { phone }) };
+            });
+            const invalid = people.find(p => !p.name || !Number.isInteger(p.qty) || p.qty < 1
+                || (p.email ? !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email) : !/^\d{8,15}$/.test(p.phone)));
+            if (!isUuid(ticket_type_id) || !isUuid(request_id) || !people.length || people.length > 100) {
+                return res.status(400).json({ success: false, error: 'Indiquez une catégorie et de 1 à 100 personnes.' });
+            }
+            if (invalid) return res.status(400).json({ success: false, error: `À corriger : ${invalid.name || invalid.email || invalid.phone || 'une ligne sans nom'}.` });
+            // Un message WhatsApp facturé par billet : au-delà de 10, un seul e-mail.
+            if (people.some(p => p.phone && p.qty > 10)) return res.status(400).json({ success: false, error: 'Au-delà de 10 billets pour un même contact, indiquez un e-mail.' });
+            const { data, error } = await supabase.rpc('offer_tickets', {
+                p_organizer_id: user.id, p_event_id: event_id, p_ticket_type: ticket_type_id, p_kind: String(kind || ''), p_people: people, p_request_id: request_id,
+            });
+            if (error) {
+                const mapped = mapSqlError(error);
+                if (mapped) return res.status(mapped.status).json({ success: false, error: mapped.error, code: mapped.code });
+                throw error;
+            }
+            res.json({ success: true, tickets: data.tickets, commission: data.commission });
+            // Déjà traité (renvoi après coupure) : les messages sont partis la première fois.
+            if (data.already) return;
+            for (const id of data.orders) {
+                try {
+                    const order = await getOrder(id);
+                    await notifyBuyer(order, await loadTickets(order));
+                } catch (sendErr) {
+                    console.error(`[Offre] Envoi échoué pour la commande ${id}:`, sendErr.message);
+                }
+            }
+        } catch (err) {
+            console.error('[Offre] Billets non émis:', err.message);
+            return res.status(500).json({ success: false, error: "Impossible d'offrir ces billets. Réessayez." });
+        }
+    });
 
     /** POST /api/physical/quote { event_id, category_id, quantity } — commission calculée en base */
     app.post('/api/physical/quote', async (req, res) => {
