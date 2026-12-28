@@ -1200,7 +1200,7 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
 
     /**
      * POST /api/business/requests — Babipass Business : demande d'achat groupé d'une entreprise.
-     * Enregistrée pour l'admin (onglet Entreprises) ; support@babipass.com est prévenu.
+     * Enregistrée pour l'admin (onglet Babipass Business) ; support@babipass.com est prévenu.
      */
     app.post('/api/business/requests', businessLimiter, async (req, res) => {
         try {
@@ -1216,16 +1216,17 @@ function registerCheckoutRoutes(app, { supabase, getSetting, enqueueEmail, rateL
             if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.email)) return res.status(400).json({ success: false, error: 'Adresse e-mail invalide.' });
             if (!Number.isInteger(row.quantity) || row.quantity < 1 || row.quantity > 1000) return res.status(400).json({ success: false, error: 'Nombre de billets entre 1 et 1000.' });
             if (!isUuid(row.event_id)) return res.status(400).json({ success: false, error: 'Choisissez un événement.' });
-            const { data: event } = await supabase.from('events').select('id, title, status, date').eq('id', row.event_id).maybeSingle();
+            const { data: event } = await supabase.from('events').select('id, title, status, date, is_free').eq('id', row.event_id).maybeSingle();
             if (!event || event.status !== 'published' || (event.date && new Date(event.date) < new Date())) {
                 return res.status(400).json({ success: false, error: "Cet événement n'est pas en vente." });
             }
+            row.payment = !event.is_free && ['online', 'transfer'].includes(b.payment) ? b.payment : null;
             const { error } = await supabase.from('business_requests').insert(row);
             if (error) throw error;
             enqueueEmail('support@babipass.com', `Babipass Business : demande de ${row.company_name} (${row.quantity} billets)`,
                 `<p><b>${esc(row.company_name)}</b> (NCC ${esc(row.ncc || '-')}) demande <b>${row.quantity} billets</b> pour <b>${esc(event.title)}</b>.</p>` +
-                `<p>Contact : ${esc(row.contact_name)}, ${esc(row.email)}, ${esc(row.phone || '-')}<br>Catégorie : ${esc(row.category || '-')}</p>` +
-                `<p>${esc(row.message || '')}</p><p>À traiter dans l'admin, onglet « Entreprises ».</p>`)
+                `<p>Contact : ${esc(row.contact_name)}, ${esc(row.email)}, ${esc(row.phone || '-')}<br>Catégorie : ${esc(row.category || '-')}<br>Paiement souhaité : ${{ online: 'Mobile Money ou carte', transfer: 'virement bancaire' }[row.payment] || '-'}</p>` +
+                `<p>${esc(row.message || '')}</p><p>À traiter dans l'admin, onglet « Babipass Business ».</p>`)
                 .catch(e => console.warn('[Business] E-mail support non envoyé:', e.message));
             return res.json({ success: true });
         } catch (err) {
